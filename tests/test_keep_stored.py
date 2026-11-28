@@ -160,6 +160,24 @@ def test_top_level_first_non_null_url_wins(
         assert connection.execute(sqlalchemy.text("SELECT count(*) FROM core_file")).scalar_one() == 1
 
 
+_MEDIA_TYPE_CASES = pytest.mark.parametrize(
+    ("first", "second", "expected"),
+    [(None, "chemical/x-cif", "chemical/x-cif"), ("chemical/x-cif", "text/plain", "chemical/x-cif")],
+    ids=["null-then-cif", "cif-then-text"],
+)
+
+
+@_MEDIA_TYPE_CASES
+def test_media_type_is_first_non_null_metadata(
+    file_store: SqlStore, first: str | None, second: str, expected: str
+) -> None:
+    sid = file_store.save(replace(_FIRST, media_type=first, format="cif"))
+    assert file_store.save(replace(_SECOND, media_type=second, format="cif")) == sid
+    assert file_store.fetch(FileRecord, sid).media_type == expected
+    with file_store._database.engine.connect() as connection:
+        assert connection.execute(sqlalchemy.text("SELECT count(*) FROM core_file")).scalar_one() == 1
+
+
 @pytest.mark.parametrize(("first", "second", "url"), _URL_CASES)
 @pytest.mark.parametrize("same_holder", [False, True], ids=["two-holders", "same-holder"])
 def test_child_first_non_null_url_wins(
@@ -208,6 +226,21 @@ def test_mongo_first_non_null_url_wins(mongo_test_database: Any) -> None:
     assert [
         (document["f"]["url"], document["f"]["size"]) for document in mongo_test_database.database["core_file"].find({})
     ] == [(_FIRST.url, 10)]
+
+
+@_MEDIA_TYPE_CASES
+def test_mongo_media_type_is_first_non_null_metadata(
+    mongo_test_database: Any, first: str | None, second: str, expected: str
+) -> None:
+    from httk.store.backend.mongo import MongoStore
+
+    store = MongoStore(mongo_test_database, entry_families=_FAMILIES, entry_ids=_IDS)
+    sid = store.save(replace(_FIRST, media_type=first, format="cif"))
+    assert store.save(replace(_SECOND, media_type=second, format="cif")) == sid
+    assert store.fetch(FileRecord, sid).media_type == expected
+    assert [document["f"]["media_type"] for document in mongo_test_database.database["core_file"].find({})] == [
+        expected
+    ]
 
 
 def test_fill_never_overwrites_a_concurrently_committed_value(monkeypatch: pytest.MonkeyPatch) -> None:

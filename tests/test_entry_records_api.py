@@ -201,7 +201,10 @@ def test_decorated_only_records_layout_is_unchanged() -> None:
         # Re-pinned November 26, 2026 (all three): the implicit external_database_entries family's
         # `database` column was split into `database_provider` and a nullable `database`, and its
         # index widened; the previous pins were 73e25798f4f226fe / 580468d366fd860d / f36d7e38afbc1f7c.
-        (ResultWithStructure,): "76722073d607b085",
+        # Re-pinned November 28, 2026: FileRecord `media_type` left content identity, became
+        # nullable (default None) and KeepStored (not additive: a rebuild is required); the previous
+        # pin was 76722073d607b085.
+        (ResultWithStructure,): "7630a5aac300b4cb",
         (Result,): "6107bd8dc03568e3",
         (Alpha, Beta): "5f628e53c1502008",
     }

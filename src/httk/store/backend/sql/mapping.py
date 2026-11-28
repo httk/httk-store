@@ -18,8 +18,9 @@ documents, plus the store-managed columns:
   indexed) and a ``<field>_index`` integer ordering column ahead of its element
   columns; logical references are defined by :mod:`httk.store.backend.sql.graph`;
 - a :class:`~httk.core.storage.StrongLink` field's child table also indexes its
-  edge column, and its edge table indexes ``entry_id`` (performance only, outside
-  the schema fingerprint).
+  edge column, and its edge table indexes ``entry_id``; an ``Inline`` StrongLink
+  child table indexes ``(entry_id, entry_type)`` itself (performance only,
+  outside the schema fingerprint).
 
 An :class:`IndexPolicy` leaves chosen non-unique indexes out of the built
 tables; the store applies its policy here, so table creation, upgrades and bulk
@@ -313,7 +314,7 @@ def table_for(
 
 
 def _index_strong_link_edges(spec: FieldSpec, metadata: sqlalchemy.MetaData) -> None:
-    """Index a StrongLink field's link rows by edge and its edge table by ``entry_id``.
+    """Index a StrongLink field's link rows by edge and its edge table by ``entry_id`` (Inline: its child rows).
 
     Inverted relationship filters walk edge id -> edge row -> link row -> run;
     these two indexes make every step an index search. They are physical
@@ -321,9 +322,19 @@ def _index_strong_link_edges(spec: FieldSpec, metadata: sqlalchemy.MetaData) -> 
     changes, so the schema fingerprint is unchanged and existing stores open as
     before (``upgrade=True`` creates them there).
     """
-    assert spec.child is not None and spec.target is not None
-    edge = metadata.tables[resolve_schema(spec.target).table_name]
+    assert spec.child is not None
     link = metadata.tables[spec.child.table_name]
+    if spec.child.inline is not None:
+        # Inline edges live in the field's own child table. One composite: the leading
+        # ``entry_id`` serves the forward id filters, the full key the reverse
+        # ``entry_type = ? AND entry_id IN (...)`` lookups. "ixe" as for element indexes.
+        columns = ("entry_id", "entry_type")
+        name = _index_name("ixe", link.name, columns)
+        if all(index.name != name for index in link.indexes):
+            sqlalchemy.Index(name, *(link.c[column] for column in columns))
+        return
+    assert spec.target is not None
+    edge = metadata.tables[resolve_schema(spec.target).table_name]
     for table, column in ((link, spec.child.element_columns[0].name), (edge, "entry_id")):
         name = _index_name("ix", table.name, (column,))
         if all(index.name != name for index in table.indexes):

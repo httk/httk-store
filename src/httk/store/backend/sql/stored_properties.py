@@ -69,6 +69,7 @@ from httk.store.backend.sql.optimade import (
 from httk.store.backend.sql.provenance_edges import (
     StrongLinkFamily,
     edge_public_id_in,
+    edge_rows,
     latest_main_condition,
     strong_link_families,
 )
@@ -1597,16 +1598,15 @@ def _served_type_for_target(store: SqlStore, target: type) -> str | None:
     return served.name if served is not None else internal[0]
 
 
-def _edge_source(store: SqlStore, family: StrongLinkFamily, field_name: str) -> tuple[Any, Any, Any, str, str]:
-    """Resolve one StrongLink edge field to its ``(run, child, edge)`` tables and fk names."""
+def _edge_source(store: SqlStore, family: StrongLinkFamily, field_name: str) -> tuple[Any, Any, FieldSpec, str]:
+    """Resolve one StrongLink edge field to its ``(run table, child table, field spec, parent fk name)``."""
     spec = family.schema.field(field_name)
-    assert spec.child is not None and spec.target is not None
+    assert spec.child is not None
     return (
         store._table(family.schema.table_name),
         store._table(spec.child.table_name),
-        store._table(resolve_schema(spec.target).table_name),
+        spec,
         _parent_sid_column(family.schema.table_name),
-        spec.child.element_columns[0].name,
     )
 
 
@@ -1649,15 +1649,14 @@ def _forward_edge_has_handlers(
     sources = [_edge_source(store, family, field_name) for family, field_name in families_fields]
 
     def one_source(
-        source: tuple[Any, Any, Any, str, str],
+        source: tuple[Any, Any, FieldSpec, str],
         outer_sid: Any,
         edge_predicate: Callable[[Any], Any],
         correlated: bool,
     ) -> Any:
-        _run_table, child_table, edge_table, parent_fk, edge_fk = source
+        _run_table, child_table, spec, parent_fk = source
         child_alias = child_table.alias()
-        edge_alias = edge_table.alias()
-        joined = child_alias.join(edge_alias, child_alias.c[edge_fk] == edge_alias.c[SID_COLUMN])
+        joined, edge_alias = edge_rows(store, spec, child_alias)
         if not correlated:
             # Inverted: the edge-id indexes locate the matching edges, the link
             # table's edge-column index their runs; no per-run probe.
@@ -1725,22 +1724,20 @@ def _reverse_edge_has_handlers(
     ]
 
     def one_exists(
-        source: tuple[Any, Any, Any, str, str],
+        source: tuple[Any, Any, FieldSpec, str],
         prefix: str,
         outer_id: Any,
         run_id_predicate: Callable[[Any], Any],
     ) -> Any:
-        run_table, child_table, edge_table, parent_fk, edge_fk = source
+        run_table, child_table, spec, parent_fk = source
         run_alias = run_table.alias()
         child_alias = child_table.alias()
-        edge_alias = edge_table.alias()
+        edges, edge_alias = edge_rows(
+            store, spec, child_alias, run_alias.join(child_alias, child_alias.c[parent_fk] == run_alias.c[SID_COLUMN])
+        )
         statement = (
             sqlalchemy.select(sqlalchemy.literal(1))
-            .select_from(
-                run_alias.join(child_alias, child_alias.c[parent_fk] == run_alias.c[SID_COLUMN]).join(
-                    edge_alias, child_alias.c[edge_fk] == edge_alias.c[SID_COLUMN]
-                )
-            )
+            .select_from(edges)
             .where(
                 edge_alias.c["entry_type"] == internal_target,
                 edge_alias.c["entry_id"] == outer_id,

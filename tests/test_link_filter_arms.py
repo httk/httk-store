@@ -172,7 +172,7 @@ _STRONG_OPTIONS: dict[str, Any] = {
 _STRONG_TABLES = (
     resolve_schema(StructureRow).table_name,
     resolve_schema(Run).table_name,
-    resolve_schema(RunEdge).table_name,
+    # Nov 28 2026: built-in Inline fields; the run edges are the child rows, no core_run_edge table.
     *(f"{resolve_schema(Run).table_name}_{child}" for child in ("inputs", "outputs", "artifacts")),
 )
 

@@ -147,6 +147,13 @@ source content identity. The `StrongLink` marker itself is code-only serving
 metadata and does not enter content identity or the persisted schema
 fingerprint.
 
+As written, the edges are shared rows of the `core_run_edge` table behind a
+link table per field. The built-in `Run` and every built-in `product_of` field
+also mark the edge fields `Inline()`, so each field's own child table holds the
+`label`, `entry_type` and `entry_id` columns instead (see
+[Declaring a storable class](details/db-records.md#declaring-a-storable-class)).
+Both layouts serve, filter and search identically.
+
 The declaration gives the relationship semantic names. With the usual `httk`
 provider prefix, the example serves `_httk_has_input` on the run and derives
 `_httk_is_input` on each target. Reverse edges are computed from stored forward

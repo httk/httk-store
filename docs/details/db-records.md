@@ -78,6 +78,15 @@ rebuilt. A `dedup="by_value"` parent compares its own columns only, as for
 every child field, so two records that differ only in their inline rows
 collapse onto the first.
 
+The built-in records use `Inline()` wherever the element allows it: the run
+and `product_of` edges (`RunEdge`), reference authors and editors, import
+reports, dataset distributions, composition amounts, species constituents,
+prototype occupations, protonet bonds and trajectory observable summaries.
+Elements that hold sequences or references themselves (a structure's species,
+assemblies, Wyckoff sites and occupations, bonds, a trajectory's reference
+frames) keep the link layout, and a species row is still shared between
+structures while carrying its constituents inline.
+
 For the distinction between exact storage and approximate SQL comparisons, see
 [Exact rationals, approximate comparisons](db-querying.md#exact-rationals-approximate-comparisons).
 

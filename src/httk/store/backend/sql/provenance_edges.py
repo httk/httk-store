@@ -2,7 +2,9 @@
 
 Run provenance edges (``inputs``/``artifacts``/``outputs`` on
 :class:`~httk.core.Run`) are child fields whose element class is an edge record
-carrying the string fields ``label``, ``entry_type``, and ``entry_id``. Both the
+carrying the string fields ``label``, ``entry_type``, and ``entry_id``, read from the
+field's own child rows when it is ``Inline()`` (the built-in layout) or through the
+shared edge table when it uses the link layout. Both the
 database-backed :class:`~httk.store.backend.sql.entry_provider.StoreEntryProvider`
 and the durable :class:`~httk.store.backend.sql.stored_federation.StoredEntryFederation`
 serve these edges as OPTIMADE relationships in both directions. This module holds
@@ -113,14 +115,26 @@ def wire_type_for_internal(store: SqlStore, internal_type: str) -> str:
     return internal_type
 
 
-def _edge_columns(store: SqlStore, parent_table: str, spec: FieldSpec) -> tuple[Any, sqlalchemy.Table, Any]:
-    """Return ``(child parent-sid column, edge table, child edge-fk column)`` for a strong field."""
-    assert spec.child is not None and spec.target is not None
-    child_table = store._table(spec.child.table_name)
-    parent_column = child_table.c[_parent_sid_column(parent_table)]
-    fk_column = child_table.c[spec.child.element_columns[0].name]
-    edge_table = store._table(resolve_schema(spec.target).table_name)
-    return parent_column, edge_table, fk_column
+def edge_rows(store: SqlStore, spec: FieldSpec, child: Any, joined: Any = None) -> tuple[Any, Any]:
+    """Return ``(from clause, edge columns)`` for a StrongLink field's child table or alias.
+
+    An ``Inline`` edge field's child rows carry ``label``/``entry_type``/``entry_id``
+    themselves, so the child holds the edge columns; a link-layout field joins its
+    child rows to a fresh alias of the shared edge table, which then holds them.
+
+    :param store: The SQL store holding the tables.
+    :param spec: The StrongLink field's resolved spec.
+    :param child: The field's child table, or an alias of it.
+    :param joined: A from clause already containing ``child`` to extend (left-deep), else ``child``.
+    :return: The from clause to select from and the selectable whose ``c`` holds the edge columns.
+    """
+    assert spec.child is not None
+    source = child if joined is None else joined
+    if spec.child.inline is not None:
+        return source, child
+    assert spec.target is not None
+    edge = store._table(resolve_schema(spec.target).table_name).alias()
+    return source.join(edge, child.c[spec.child.element_columns[0].name] == edge.c[SID_COLUMN]), edge
 
 
 def forward_run_edges(
@@ -150,17 +164,19 @@ def forward_run_edges(
     schema = family.schema
     for field_name, marker in family.markers.items():
         spec = schema.field(field_name)
-        parent_column, edge_table, fk_column = _edge_columns(store, schema.table_name, spec)
-        child_table = store._table(spec.child.table_name)  # type: ignore[union-attr]
+        assert spec.child is not None
+        child_table = store._table(spec.child.table_name)
+        parent_column = child_table.c[_parent_sid_column(schema.table_name)]
+        source, edge = edge_rows(store, spec, child_table)
         statement = (
             sqlalchemy.select(
                 parent_column,
-                edge_table.c["entry_type"],
-                edge_table.c["entry_id"],
-                local_edge_public_id(store, edge_table, prefixes, backings),
-                edge_table.c["label"],
+                edge.c["entry_type"],
+                edge.c["entry_id"],
+                local_edge_public_id(store, edge, prefixes, backings),
+                edge.c["label"],
             )
-            .select_from(child_table.join(edge_table, fk_column == edge_table.c[SID_COLUMN]))
+            .select_from(source)
             .where(parent_column.in_(list(run_sids)))
             .order_by(parent_column, child_table.c[_index_column(field_name)])
         )
@@ -419,15 +435,17 @@ def reverse_run_edges(
     # covering index feeding a source-lineage filter if run edges grow large.
     for marker_index, (field_name, marker) in enumerate(family.markers.items()):
         spec = family.schema.field(field_name)
-        parent_column, edge_table, fk_column = _edge_columns(store, family.schema.table_name, spec)
-        child_table = store._table(spec.child.table_name)  # type: ignore[union-attr]
+        assert spec.child is not None
+        child_table = store._table(spec.child.table_name)
+        parent_column = child_table.c[_parent_sid_column(family.schema.table_name)]
         index_column = child_table.c[_index_column(field_name)]
+        source, edge = edge_rows(store, spec, child_table)
         statement = (
-            sqlalchemy.select(edge_table.c["entry_id"], edge_table.c["label"], parent_column, index_column)
-            .select_from(edge_table.join(child_table, fk_column == edge_table.c[SID_COLUMN]))
+            sqlalchemy.select(edge.c["entry_id"], edge.c["label"], parent_column, index_column)
+            .select_from(source)
             .where(
-                edge_table.c["entry_type"] == target_type,
-                edge_table.c["entry_id"].in_(list(target_ids)),
+                edge.c["entry_type"] == target_type,
+                edge.c["entry_id"].in_(list(target_ids)),
                 parent_column.in_(sorted(latest_sids)),
             )
         )

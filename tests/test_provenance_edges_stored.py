@@ -513,7 +513,8 @@ def test_upgrade_creates_edge_indexes_missing_from_an_older_store(tmp_path: Path
     with Backend.sqlite(path) as database:
         target = _save(_store(database), RecordRow("r"))
         _save(_store(database), Run(inputs=(RunEdge("in", "records", target),)))
-    indexes = {"ix_core_run_inputs_inputs_sid", "ix_core_run_edge_entry_id"}
+    # Nov 28 2026: built-in Inline fields; the run edges are the child rows of core_run_inputs.
+    indexes = {"ixe_core_run_inputs_entry_id_entry_type"}
     with sqlite3.connect(path) as connection:
         for name in indexes:
             connection.execute(f'DROP INDEX "{name}"')

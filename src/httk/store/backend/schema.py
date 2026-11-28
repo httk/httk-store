@@ -742,17 +742,18 @@ def _validate_strong_link(cls: type, name: str, spec: FieldSpec) -> None:
     :param cls: The declaring storable class (named in error messages).
     :param name: The field name (named in error messages).
     :param spec: The resolved field spec of the annotated field.
-    :raises SchemaError: If the field is not a child field of a storable element
-        class exposing the string edge fields ``label``, ``entry_type``, and
-        ``entry_id``.
+    :raises SchemaError: If the field is not a child field of a storable (or
+        ``Inline``) element class exposing the string edge fields ``label``,
+        ``entry_type``, and ``entry_id``.
     """
-    element = spec.target
+    inline = spec.child.inline if spec.child is not None else None
+    element = spec.target if inline is None else inline.cls
     if spec.role != "child" or element is None:
         raise SchemaError(
             f"{cls.__name__}.{name}: a StrongLink marker applies only to a list/tuple of edge records "
             f"(a storable element class), not to a {spec.role!r} field"
         )
-    element_schema = resolve_schema(element)
+    element_schema = resolve_schema(element) if inline is None else inline
     for edge_field in _STRONG_LINK_EDGE_FIELDS:
         try:
             edge_spec = element_schema.field(edge_field)

@@ -1090,8 +1090,9 @@ class SqlStrongLinkSet:
 
     Forward: the owner's child table LEFT OUTER JOINs the variable, then the edge table. Reverse:
     the edge table LEFT OUTER JOINs the variable on ``(entry_type, entry_id)``, then the child
-    table and the owner table, the owner restricted to its latest main revision (as the served
-    reverse relationships are). Edge rows carry no lineage of their own, so no latest filter
+    table and the owner table (an ``Inline`` edge field's child rows are the edge rows, so there
+    the edge-table join is dropped), the owner restricted to its latest main revision (as the
+    served reverse relationships are). Edge rows carry no lineage of their own, so no latest filter
     applies to them; ``as_of`` reaches a reverse owner through its ``store_timestamp``.
 
     Identity comparisons (``== stored_object`` / ``== target_variable``, :meth:`has_any`,
@@ -1135,16 +1136,21 @@ class SqlStrongLinkSet:
         searcher = self._searcher
         store = searcher._store
         spec = self._spec
-        assert spec.child is not None and spec.target is not None
-        child_table = store._table(spec.child.table_name)
-        edge_table = store._table(resolve_schema(spec.target).table_name)
-        child = child_table.alias()
-        edge = edge_table.alias()
+        assert spec.child is not None
+        child = store._table(spec.child.table_name).alias()
         parent_column = child.c[_parent_sid_column(self._owner_schema.table_name)]
-        fk_column = child.c[spec.child.element_columns[0].name]
+        # An Inline edge field's child rows are the edges; a link-layout field's reach the shared edge table.
+        inline = spec.child.inline is not None
+        if inline:
+            edge = child
+        else:
+            assert spec.target is not None
+            edge = store._table(resolve_schema(spec.target).table_name).alias()
+        fk_column = None if inline else child.c[spec.child.element_columns[0].name]
         if not self._reverse:
             variable._joins.append((child, _bool_clause(parent_column == variable._alias.c[SID_COLUMN]), None))
-            variable._joins.append((edge, _bool_clause(edge.c[SID_COLUMN] == fk_column), None))
+            if fk_column is not None:
+                variable._joins.append((edge, _bool_clause(edge.c[SID_COLUMN] == fk_column), None))
         else:
             entry_type = _entry_type_name(variable, variable._cls)
             on_edge = sqlalchemy.and_(
@@ -1152,7 +1158,8 @@ class SqlStrongLinkSet:
                 _bool_clause(edge.c["entry_id"] == variable._alias.c["id"]),
             )
             variable._joins.append((edge, _bool_clause(on_edge), None))
-            variable._joins.append((child, _bool_clause(fk_column == edge.c[SID_COLUMN]), None))
+            if fk_column is not None:
+                variable._joins.append((child, _bool_clause(fk_column == edge.c[SID_COLUMN]), None))
             owner_table = store._table(self._owner_schema.table_name)
             owner = owner_table.alias()
             conds: list[sqlalchemy.ColumnElement[bool]] = [
@@ -1253,8 +1260,8 @@ class SqlStrongLinkSet:
                 f"edge fields chain only on a forward strong link; {self._name!r} is the reverse direction, "
                 f"so compare it against an owner search variable or stored owner instead"
             )
-        assert self._spec.target is not None
-        edge_schema = resolve_schema(self._spec.target)
+        assert self._spec.child is not None
+        edge_schema = self._spec.child.inline or resolve_schema(cast(type, self._spec.target))
         try:
             spec = edge_schema.field(name)
         except SchemaError:

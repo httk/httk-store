@@ -204,9 +204,12 @@ def test_decorated_only_records_layout_is_unchanged() -> None:
         # Re-pinned November 28, 2026: FileRecord `media_type` left content identity, became
         # nullable (default None) and KeepStored (not additive: a rebuild is required); the previous
         # pin was 76722073d607b085.
-        (ResultWithStructure,): "7630a5aac300b4cb",
-        (Result,): "6107bd8dc03568e3",
-        (Alpha, Beta): "5f628e53c1502008",
+        # Re-pinned Nov 28 2026 (all three): built-in Inline fields (run edges, product_of, reference
+        # persons, composition amounts, species constituents, ...); the previous pins were
+        # 7630a5aac300b4cb / 6107bd8dc03568e3 / 5f628e53c1502008.
+        (ResultWithStructure,): "651703e6d636cd58",
+        (Result,): "af8ff19869230464",
+        (Alpha, Beta): "969db781cb6f7ca0",
     }
     for records, digest in layouts.items():
         layout = normalize_entry_types(list(records))

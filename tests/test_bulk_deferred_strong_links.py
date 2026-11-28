@@ -1,8 +1,8 @@
 """Deferred bulk finalize with a StrongLink child table that received no staged rows.
 
-A ``DataRecord`` saved without ``product_of`` next to typed records that carry edges leaves the
-shared ``core_run_edge`` table staged while ``core_data_record_product_of`` has no stage relation;
-reachability must treat that child table as empty instead of failing with ``KeyError``.
+A ``DataRecord`` saved without ``product_of`` next to typed records that carry edges leaves
+``core_data_record_product_of`` with no stage relation while the typed records' edge child tables
+are staged; reachability must treat that child table as empty instead of failing with ``KeyError``.
 """
 
 from collections.abc import Iterator

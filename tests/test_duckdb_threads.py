@@ -1,4 +1,4 @@
-"""DuckDB ``threads`` caps: the ``threads=`` parameter and the ``HTTK_DUCKDB_THREADS`` fallback."""
+"""DuckDB connection settings: ``threads`` caps (parameter and ``HTTK_DUCKDB_THREADS`` fallback) and ``checkpoint_threshold``."""
 
 import pytest
 import sqlalchemy
@@ -38,3 +38,16 @@ def test_invalid_threads_environment_refused(monkeypatch: pytest.MonkeyPatch, va
 def test_invalid_threads_parameter_refused() -> None:
     with pytest.raises(ValueError, match="threads"):
         Backend.duckdb(threads=0)
+
+
+def test_checkpoint_threshold_reaches_connection() -> None:
+    def threshold(store: DuckdbStore) -> str:
+        with store._database.engine.connect() as connection:  # pyright: ignore[reportPrivateUsage]
+            return str(
+                connection.execute(sqlalchemy.text("SELECT current_setting('checkpoint_threshold')")).scalar_one()
+            )
+
+    with DuckdbStore(entry_records={}) as store:
+        assert threshold(store) == "16.0 MiB"
+    with DuckdbStore(checkpoint_threshold="1GB", entry_records={}) as store:
+        assert threshold(store) == "953.6 MiB"

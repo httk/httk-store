@@ -124,6 +124,7 @@ class Backend:
         *,
         memory_limit: str | None = None,
         threads: int | None = None,
+        checkpoint_threshold: str | None = None,
         read_only: bool = False,
     ) -> "Backend":
         """Create a DuckDB database stored in ``path``, or in memory when ``path`` is None.
@@ -140,6 +141,14 @@ class Backend:
             which multiplies across parallel processes; when this parameter is
             ``None`` the ``HTTK_DUCKDB_THREADS`` environment variable (if set)
             supplies the cap instead.
+        :param checkpoint_threshold: An optional DuckDB ``checkpoint_threshold``
+            (WAL size that triggers an automatic checkpoint) such as ``"16GB"``;
+            ``None`` keeps DuckDB's default (16 MiB). Each automatic checkpoint
+            rewrites the columns of a table's last, partially filled row group,
+            so many small commits into a table with large text columns cost time
+            proportional to that row group. Raise the threshold for such
+            ingestion, and set ``memory_limit`` too: un-checkpointed data is held
+            in DuckDB's buffer pool and spills to its temporary directory.
         :param read_only: Open the file in DuckDB ``READ_ONLY`` access mode, which
             takes no write lock and so permits several processes to open the same
             database concurrently for reading. Writes on the backend then fail.
@@ -151,7 +160,14 @@ class Backend:
         """
         from httk.store.backend.duckdb.engine import database
 
-        return database(cls, path, memory_limit=memory_limit, threads=threads, read_only=read_only)
+        return database(
+            cls,
+            path,
+            memory_limit=memory_limit,
+            threads=threads,
+            checkpoint_threshold=checkpoint_threshold,
+            read_only=read_only,
+        )
 
     @classmethod
     def clickhouse(cls, url: str | sqlalchemy.URL, *, database: str | None = None) -> "Backend":

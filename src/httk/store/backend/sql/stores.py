@@ -101,6 +101,12 @@ class DuckdbStore(SqlStore):
     :param threads: An optional positive cap on DuckDB's worker ``threads``;
         ``None`` falls back to the ``HTTK_DUCKDB_THREADS`` environment variable
         (DuckDB's default, one per CPU, when that is unset too).
+    :param checkpoint_threshold: An optional DuckDB ``checkpoint_threshold`` such
+        as ``"16GB"``; ``None`` keeps DuckDB's default. Each automatic checkpoint
+        rewrites a table's last row group, so raise it (together with
+        ``memory_limit``, since un-checkpointed data stays in DuckDB's buffer
+        pool and spills to its temporary directory) for ingestion of many small
+        commits into tables with large text columns.
     :param \\**store_options: Keyword options of :class:`~httk.store.backend.sql.store.SqlStore`
         (``records``, ``entry_records``, ``entry_ids``, ``upgrade``, ...).
     """
@@ -112,11 +118,18 @@ class DuckdbStore(SqlStore):
         read_only: bool = False,
         memory_limit: str | None = None,
         threads: int | None = None,
+        checkpoint_threshold: str | None = None,
         **store_options: Any,
     ) -> None:
         _init_owning(
             self,
-            Backend.duckdb(path, memory_limit=memory_limit, threads=threads, read_only=read_only),
+            Backend.duckdb(
+                path,
+                memory_limit=memory_limit,
+                threads=threads,
+                checkpoint_threshold=checkpoint_threshold,
+                read_only=read_only,
+            ),
             store_options,
         )
 

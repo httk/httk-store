@@ -95,7 +95,7 @@ import contextlib
 import itertools
 import tempfile
 import time
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from types import TracebackType
 from typing import Any, Literal, Self, cast
 
@@ -2621,7 +2621,9 @@ class BulkIngest:
     def _stage_content_hits(self, table: sqlalchemy.Table, rows: list[dict[str, Any]]) -> list[tuple[int, int, str]]:
         """Stage ``rows`` and return ``(staged_sid, existing_sid, content_id)`` for each content-id hit."""
         assert self._connection is not None
-        stage = self._create_stage(table, rows)
+        # Only the join key and sid are needed: staging whole rows would copy
+        # large payload columns into the WAL once more per batch.
+        stage = self._create_stage(table, rows, (SID_COLUMN, CONTENT_ID_COLUMN))
         try:
             statement = sqlalchemy.select(
                 stage.c[SID_COLUMN], stage.c[CONTENT_ID_COLUMN], table.c[SID_COLUMN]
@@ -2658,18 +2660,23 @@ class BulkIngest:
         finally:
             self._drop_stage(stage)
 
-    def _create_stage(self, table: sqlalchemy.Table, rows: list[dict[str, Any]]) -> sqlalchemy.Table:
-        """Create an index-less ``bulkstage_<table>`` clone and load ``rows`` into it."""
+    def _create_stage(
+        self, table: sqlalchemy.Table, rows: list[dict[str, Any]], columns: Sequence[str] | None = None
+    ) -> sqlalchemy.Table:
+        """Create an index-less ``bulkstage_<table>`` clone of ``columns`` (default: all) and load ``rows``."""
         assert self._connection is not None
         stage_name = _bounded_identifier(f"bulkstage_{table.name}")
+        staged = table.columns if columns is None else [table.c[name] for name in columns]
         stage = sqlalchemy.Table(
             stage_name,
             sqlalchemy.MetaData(),
-            *(sqlalchemy.Column(column.name, column.type) for column in table.columns),
+            *(sqlalchemy.Column(column.name, column.type) for column in staged),
         )
         self._connection.execute(sqlalchemy.schema.DropTable(stage, if_exists=True))
         self._connection.execute(sqlalchemy.schema.CreateTable(stage))
         self._staging_tables.add(stage_name)
+        if columns is not None:
+            rows = [{name: row[name] for name in columns} for row in rows]
         self._connection.execute(sqlalchemy.insert(stage), rows)
         return stage
 

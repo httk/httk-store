@@ -43,6 +43,7 @@ def database(
     *,
     memory_limit: str | None = None,
     threads: int | None = None,
+    checkpoint_threshold: str | None = None,
     read_only: bool = False,
 ) -> "Backend":
     """Build a DuckDB-backed backend stored in ``path``, or in memory when ``path`` is None.
@@ -59,6 +60,14 @@ def database(
         integer). DuckDB's own default is one thread per CPU per instance, which
         multiplies across parallel processes; when this parameter is ``None`` the
         ``HTTK_DUCKDB_THREADS`` environment variable (if set) supplies the cap.
+    :param checkpoint_threshold: An optional DuckDB ``checkpoint_threshold`` (WAL
+        size that triggers an automatic checkpoint) such as ``"16GB"``; ``None``
+        keeps DuckDB's default (16 MiB). Each automatic checkpoint rewrites the
+        columns of a table's last, partially filled row group, so many small
+        commits into a table with large text columns cost time proportional to
+        that row group. Raise the threshold for such ingestion, and set
+        ``memory_limit`` too: un-checkpointed data is held in DuckDB's buffer pool
+        and spills to its temporary directory.
     :param read_only: Open the file in DuckDB ``READ_ONLY`` access mode. A read-only
         database takes no write lock, so several processes (and this one) may open the
         same file concurrently for reading; write operations on the resulting backend
@@ -77,6 +86,8 @@ def database(
         ) from error
     location = ":memory:" if path is None else os.fspath(path)
     config = _resource_config(memory_limit, threads)
+    if checkpoint_threshold is not None:
+        config["checkpoint_threshold"] = checkpoint_threshold
     if read_only and path is not None:
         config["access_mode"] = "READ_ONLY"
     options: dict[str, Any] = {"connect_args": {"config": config}} if config else {}

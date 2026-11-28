@@ -217,6 +217,19 @@ count. These figures come from single-threaded runs against a tmpfs database, so
 the per-record baseline they improve on is already I/O-favorable; both the
 speed-up and the absolute throughput will differ on slower storage.
 
+**Many small DuckDB commits.** An incremental build that commits one
+`bulk_ingest()` per batch slows down on DuckDB when a table carries large text
+columns: each automatic checkpoint (triggered once the WAL exceeds
+`checkpoint_threshold`, 16 MiB by default) rewrites the columns of the table's
+last, partially filled row group, so the cost per commit grows with the rows in
+that row group (up to 122,880). Open such stores with a large threshold and an
+explicit memory limit, since un-checkpointed data stays in DuckDB's buffer pool
+and spills to its temporary directory:
+
+```python
+store = DuckdbStore("build.duckdb", checkpoint_threshold="16GB", memory_limit="8GB")
+```
+
 ## Parallel ingestion
 
 For the *offline build* of a store from a large stream, `bulk_ingest(workers=N)`

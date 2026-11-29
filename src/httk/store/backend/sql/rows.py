@@ -12,7 +12,7 @@ from typing import Any
 import sqlalchemy
 from httk.core import FracVector
 
-from httk.store.backend.codecs import _float_tensor, codec_named, decode_fracvector_exact
+from httk.store.backend.codecs import _float_tensor, _large_value, codec_named, decode_fracvector_exact
 from httk.store.backend.schema import (
     FieldSpec,
     SchemaError,
@@ -80,7 +80,8 @@ class _Chunk:
         # Per-field tokens for deferred child reads, captured at read time so a
         # chunk born outside a transaction that later reads child rows inside a
         # (rolled-back) transaction expires only those fields.
-        self.child_tokens: dict[str, Any] = {}
+        # Keyed by field for batch-wide child reads, by (sid, field) for per-row Large reads.
+        self.child_tokens: dict[str | tuple[int, str], Any] = {}
         schema = hydrator._schema
         if store._missing_tables_for_read((hydrator._cls,)):
             raise StaleResultError(f"{schema.cls.__name__} table is not present")
@@ -137,15 +138,36 @@ class _Chunk:
             self.child_tokens[spec.field] = token
         return grouped, columns
 
+    def _large_field_value(self, sid: int, spec: FieldSpec) -> str | bytes:
+        # Per parent sid, unlike the batch-wide _child_rows: a 500-row batch never holds more than one
+        # record's chunks of a Large field, and nothing is cached beyond the row's own memo.
+        assert spec.child is not None
+        store = self.hydrator._store
+        table = store._table(spec.child.table_name)
+        with store._read_connection() as connection:
+            chunks = (
+                connection.execute(
+                    sqlalchemy.select(table.c[spec.child.element_columns[0].name])
+                    .where(table.c[_parent_sid_column(self.hydrator._schema.table_name)] == sid)
+                    .order_by(table.c[_index_column(spec.field)])
+                )
+                .scalars()
+                .all()
+            )
+        token = store._current_transaction_token()
+        if token is not None:
+            self.child_tokens[(sid, spec.field)] = token
+        return _large_value(chunks, spec.python_type, f"{self.hydrator._cls.__name__}.{spec.field} (sid {sid})")
+
     def _check_live(self, sid: int, field: str) -> None:
         """Raise if this chunk's rows for ``field`` came from a rolled-back transaction."""
         token = self.parent_token
         if token is not None and token.rolled_back:
             self._raise_expired(sid)
         if self.child_tokens:
-            child_token = self.child_tokens.get(field)
-            if child_token is not None and child_token.rolled_back:
-                self._raise_expired(sid)
+            for child_token in (self.child_tokens.get(field), self.child_tokens.get((sid, field))):
+                if child_token is not None and child_token.rolled_back:
+                    self._raise_expired(sid)
 
     def _raise_expired(self, sid: int) -> None:
         raise ExpiredLazyRecordError(
@@ -212,9 +234,11 @@ class _Chunk:
     def _child_value(self, sid: int, spec: FieldSpec, *, eager: bool) -> Any:
         if spec.optional and not self.parent_rows[sid][self.columns[_present_column(spec.field)]]:
             return None
+        assert spec.child is not None
+        if spec.child.large:
+            return self._large_field_value(sid, spec)
         grouped, columns = self._child_rows(spec)
         entries = grouped.get(sid, [])
-        assert spec.child is not None
         if _is_float_tensor(spec):
             indices = [columns[column.name] for column in spec.child.element_columns]
             return tuple(tuple(entry[i] for i in indices) for entry in entries)

@@ -4,7 +4,7 @@
 
 Storability is non-intrusive: any frozen dataclass whose fields resolve is
 storable — there is no base class. The stdlib-only marker vocabulary lives in
-*httk-core* (`Indexed`, `Unique`, `Skip`, `Shape`, `Inline`, `StorageInfo`, `WeakLink`,
+*httk-core* (`Indexed`, `Unique`, `Skip`, `Shape`, `Inline`, `Large`, `StorageInfo`, `WeakLink`,
 `StrongLink`, `stored_property`), so domain modules can declare storable classes without
 depending on httk-store:
 
@@ -86,6 +86,28 @@ Elements that hold sequences or references themselves (a structure's species,
 assemblies, Wyckoff sites and occupations, bonds, a trajectory's reference
 frames) keep the link layout, and a species row is still shared between
 structures while carrying its constituents inline.
+
+A `str` or `bytes` field (optionally `| None`) whose values can be large, such
+as a whole source file, is declared `Annotated[str, Large()]`. It is stored in
+a child table `<parent>_<field>` of `bytes` rows: the value (UTF-8 for `str`)
+is compressed with zlib level 1 and split into ordered chunks of at most
+64 KiB, so no stored row grows with the value, and a fetch decompresses it
+back exactly. A non-`None` value, even `""`, has at least one chunk. The
+marker is layout only: content identity is the same with or without it, but
+adding or removing it changes the schema fingerprint, so the store must be
+rebuilt. A `Large` field cannot be filtered, sorted on, projected in
+`results()`, or used in a stored-property query, and it is not served over
+OPTIMADE; fetch the record to read it. A fetched record reads the field's
+chunks one record at a time, only when the field is accessed. `Indexed`,
+`Unique`, `KeepStored`, `Shape`, `Inline`, `IdentitySkip` and
+`IdentitySkipWhenNone` are rejected on it, as is a `Large` field on a
+`dedup="by_value"` class. On MongoDB the field is not chunked: it is one
+compressed `binData` value in the record's document (absent when `None`), so
+the whole document, compressed field included, must stay under MongoDB's
+16 MB BSON limit; a save that would exceed it raises `RecordTooLargeError`
+before the record is inserted. A MongoDB fetch reads and decompresses the
+value with the rest of the document, on every fetch, whether or not the field
+is accessed.
 
 For the distinction between exact storage and approximate SQL comparisons, see
 [Exact rationals, approximate comparisons](db-querying.md#exact-rationals-approximate-comparisons).

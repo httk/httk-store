@@ -22,6 +22,7 @@ from httk.store.backend.schema import (
     TableSchema,
     _bounded_identifier,
     _is_float_tensor,
+    _large_refusal,
     resolve_schema,
 )
 from httk.store.query import Slicer, UnsupportedQueryError
@@ -1561,6 +1562,8 @@ class MongoVariable:
             return reference
         if spec.role == "child":
             assert spec.child is not None
+            if spec.child.large:
+                raise UnsupportedQueryError(_large_refusal(self._cls, spec.field))
             if spec.child.inline is not None:
                 return MongoInlineRecords(self, spec)
             if spec.target is not None:

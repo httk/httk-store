@@ -50,6 +50,7 @@ import fractions
 import json
 import math
 import reprlib
+import zlib
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Final, Literal
@@ -415,6 +416,60 @@ def _float_tensor_rows(value: Any, rows: int, cols: int, field: str) -> list[tup
 def _float_tensor(floats: Sequence[float], cols: int) -> tuple[tuple[float, ...], ...]:
     """Regroup row-major stored floats into a float-tensor value of ``cols``-wide rows."""
     return tuple(tuple(floats[i : i + cols]) for i in range(0, len(floats), cols))
+
+
+_LARGE_LEVEL: Final = 1
+"""zlib level of ``Large`` field chunks: writer throughput over the last ~30% of disk."""
+
+_LARGE_CHUNK: Final = 65536
+"""Maximum bytes per stored ``Large`` chunk row, bounding every row regardless of the value."""
+
+
+def _large_blob(value: Any, python_type: type, field: str) -> bytes:
+    """Compress a ``Large`` field value (UTF-8 for ``str``) into one zlib blob, never empty.
+
+    :param value: The field value.
+    :param python_type: The declared ``str`` or ``bytes`` type.
+    :param field: The ``Class.field`` name for the diagnostic.
+    :return: The compressed bytes.
+    :raises ValueError: If the value is ``None`` (callers skip ``None`` for an optional field).
+    :raises TypeError: If the value is not of the declared type.
+    :raises UnicodeEncodeError: If a ``str`` value is not encodable as UTF-8 (a lone surrogate).
+    """
+    if value is None:
+        raise ValueError(f"{field} cannot be None")
+    if not isinstance(value, python_type) or not isinstance(value, str | bytes):
+        raise TypeError(f"{field} is declared Large {python_type.__name__}, got {type(value).__name__}")
+    return zlib.compress(value.encode("utf-8") if isinstance(value, str) else value, _LARGE_LEVEL)
+
+
+def _large_chunks(value: Any, python_type: type, field: str) -> list[bytes]:
+    """Compress a ``Large`` field value and split it into ordered chunks of at most 64 KiB.
+
+    :param value: The field value.
+    :param python_type: The declared ``str`` or ``bytes`` type.
+    :param field: The ``Class.field`` name for the diagnostic.
+    :return: At least one chunk, so empty values round-trip.
+    :raises ValueError: If the value is ``None``.
+    :raises TypeError: If the value is not of the declared type.
+    """
+    data = _large_blob(value, python_type, field)
+    return [data[start : start + _LARGE_CHUNK] for start in range(0, len(data), _LARGE_CHUNK)]
+
+
+def _large_value(chunks: Sequence[bytes], python_type: type, field: str) -> str | bytes:
+    """Rejoin ``Large`` chunks (in index order) and decompress them to the declared ``str`` or ``bytes``.
+
+    :param chunks: The stored chunks in index order.
+    :param python_type: The declared ``str`` or ``bytes`` type.
+    :param field: The field (and record) named in the diagnostic.
+    :return: The decoded value.
+    :raises ValueError: If no chunk is stored, which a present value always has.
+    """
+    if not chunks:
+        raise ValueError(f"{field}: the stored Large value has no chunks; the record is damaged")
+    data = zlib.decompress(b"".join(chunks))
+    return data.decode("utf-8") if python_type is str else data
 
 
 # --------------------------------------------------------------------- built-in codecs

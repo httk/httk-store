@@ -52,6 +52,7 @@ from httk.store.backend.schema import (
     _exact_column,
     _index_column,
     _is_float_tensor,
+    _large_refusal,
     _parent_sid_column,
     _present_column,
     resolve_schema,
@@ -281,6 +282,8 @@ class _SqlScope:
                     scope=self,
                 ),
             )
+        if spec.child is not None and spec.child.large:
+            raise StoredPropertySqlConfigurationError(_large_refusal(self.schema.cls, name))
         raise StoredPropertySqlConfigurationError(
             f"{self.schema.cls.__name__}.{name} is {spec.role!r}; query a scalar through a compatible scope"
         )
@@ -609,6 +612,8 @@ class _SqlQueryContext:
             raise StoredPropertySqlConfigurationError(
                 f"{parent.schema.cls.__name__}.{spec.field} is {spec.role!r}, not a reference or child scope"
             )
+        if spec.child.large:
+            raise StoredPropertySqlConfigurationError(_large_refusal(parent.schema.cls, spec.field))
         alias = self._searcher._store._table(spec.child.table_name).alias()
         condition = _bool_clause(alias.c[_parent_sid_column(parent.schema.table_name)] == parent.alias.c[SID_COLUMN])
         if spec.child.inline is not None:

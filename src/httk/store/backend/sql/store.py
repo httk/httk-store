@@ -75,6 +75,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from httk.store.backend.codecs import (
     _float_tensor_rows,
+    _large_chunks,
     codec_named,
     decode_fracvector_exact,
     encode_fracvector_exact,
@@ -5596,7 +5597,12 @@ def _encode_child_rows(
     parent_column = _parent_sid_column(schema.table_name)
     index_column = _index_column(spec.field)
     rows: list[dict[str, Any]] = []
-    if _is_float_tensor(spec):
+    if spec.child.large:
+        if value is not None or not spec.optional:
+            chunks = _large_chunks(value, spec.python_type, f"{schema.cls.__name__}.{spec.field}")
+            name = spec.child.element_columns[0].name
+            rows = [{parent_column: sid, index_column: i, name: chunk} for i, chunk in enumerate(chunks)]
+    elif _is_float_tensor(spec):
         assert spec.shape is not None
         float_rows = (
             []

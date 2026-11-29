@@ -88,6 +88,7 @@ from httk.store.backend.schema import (
     _exact_column,
     _index_column,
     _is_float_tensor,
+    _large_refusal,
     _parent_sid_column,
     _present_column,
     resolve_schema,
@@ -1585,6 +1586,8 @@ class SqlVariable:
         if spec.role == "reference":
             return SqlReference(self, spec)
         if spec.role == "child":
+            if spec.child is not None and spec.child.large:
+                raise UnsupportedQueryError(_large_refusal(self._cls, spec.field))
             return self._child_column(spec)
         raise SchemaError(
             f"{self._cls.__name__}.{spec.field} is a fixed-shape tensor field and cannot be queried "

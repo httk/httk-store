@@ -952,6 +952,9 @@ def _child_fingerprint(child: ChildTableSpec) -> dict[str, Any]:
         "element_columns": [_column_fingerprint(column) for column in child.element_columns],
         "target": None if child.target is None else resolve_schema(child.target).table_name,
     }
+    if child.large:
+        # Only present on Large fields, so every other child fingerprint is unchanged.
+        document["large"] = "zlib"
     if child.inline is not None:
         # Only present on Inline fields, so link-table and plain child fingerprints are unchanged.
         element = child.inline

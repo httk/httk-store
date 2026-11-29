@@ -45,6 +45,9 @@ that matter here are short:
   columns.
 - Without `Inline()`, `tuple[SiteRow, ...]` becomes an element table for
   `SiteRow` plus a link table that keeps the order.
+- A `str` or `bytes` field marked `Large()`, `Annotated[str, Large()]`, becomes
+  a child table of zlib-compressed chunks of at most 64 KiB; it cannot be
+  queried.
 
 [Declaring, storing, and fetching records](db-records.md) has the full set of
 rules.

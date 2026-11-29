@@ -231,11 +231,16 @@ store = DuckdbStore("build.duckdb", checkpoint_threshold="16GB", memory_limit="8
 ```
 
 **Very large values.** DuckDB reads and rewrites a column 2048 rows at a time
-and keeps all of that vector's values in memory at once (up to about one and
-a half times their size, per thread). A run of consecutive rows with multi-megabyte text therefore needs a
-memory limit sized for the largest such run; otherwise a checkpoint over it
-fails with "failed to pin block". When ingesting records whose sizes vary
-widely, ingest them in an order that spreads the large ones out.
+and keeps all of that vector's values in memory at once, so a run of
+consecutive rows with multi-megabyte text can exhaust memory, and a checkpoint
+over it fails with "failed to pin block". Declare such fields
+`Annotated[str, Large()]` (or `bytes`; see
+[Declaring a storable class](db-records.md#declaring-a-storable-class)): the
+value is stored zlib-compressed in chunk rows of at most 64 KiB, which bounds a
+vector to 2048 × 64 KiB = 128 MiB per column and thread whatever the input.
+A bulk ingest still buffers the compressed chunks of a whole `chunk_size` of
+records before it flushes, so lower `chunk_size` for records dominated by
+`Large` values.
 
 ## Parallel ingestion
 

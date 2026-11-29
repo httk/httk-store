@@ -322,6 +322,11 @@ def _field_validator(
         }
         if not spec.optional:
             required.append(spec.field)
+    elif spec.child is not None and spec.child.large:
+        # One compressed value, absent when None (as every optional field); never indexed.
+        properties[spec.field] = {"bsonType": "binData"}
+        if not spec.optional:
+            required.append(spec.field)
     elif spec.role == "child":
         assert spec.child is not None
         element_properties = {

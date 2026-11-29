@@ -13,6 +13,8 @@ from httk.core.storage import Shape, project_storage_record
 from httk.store.backend.codecs import (
     _float_tensor,
     _float_tensor_rows,
+    _large_blob,
+    _large_value,
     codec_named,
     decode_fracvector_exact,
     encode_fracvector_exact,
@@ -110,14 +112,18 @@ def encode_record(
     for spec in schema.fields:
         plan = fields[spec.field]
         value = _value(record_type, source, projected, spec)
+        large = spec.child is not None and spec.child.large
         if value is None:
-            if spec.role == "child" and not spec.optional:
+            if spec.role == "child" and not spec.optional and not large:
                 value = ()
-            elif not spec.optional:
+            elif not spec.optional and not large:
                 raise ValueError(f"{record_type.__name__}.{spec.field} cannot be None")
-            else:
+            elif spec.optional:
                 continue
-        if spec.role == "child":
+        if large:
+            # One compressed binData value in the document, bounded only by the BSON limit (preflight_document).
+            result[spec.field] = _large_blob(value, spec.python_type, f"{record_type.__name__}.{spec.field}")
+        elif spec.role == "child":
             assert spec.child is not None
             elements: list[Any] = []
             if _is_float_tensor(spec):
@@ -216,6 +222,8 @@ def _decode_child(spec: FieldSpec, value: Any, resolve_reference: Callable[[type
     if value is None:
         return None
     assert spec.child is not None
+    if spec.child.large:
+        return _large_value((value,), spec.python_type, spec.field)
     if _is_float_tensor(spec):
         return tuple(tuple(element[column.name] for column in spec.child.element_columns) for element in value)
     if spec.shape is not None:

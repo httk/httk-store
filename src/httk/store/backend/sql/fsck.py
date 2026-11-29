@@ -562,9 +562,19 @@ def _mark(
                 add(edge.target_table, row[edge.source_column])
             elif edge.kind == "ownership":
                 assert edge.target_column is not None
+                # Only element sids are followed: plain, Inline and Large rows have none, so read no values.
+                element_columns = [
+                    child_edge.source_column
+                    for child_edge in outgoing[edge.target_table]
+                    if child_edge.kind == "child_element" and child_edge.source_column is not None
+                ]
+                if not element_columns:
+                    continue
                 child = store._table(edge.target_table)
                 for child_row in connection.execute(
-                    sqlalchemy.select(child).where(child.c[edge.target_column] == sid)
+                    sqlalchemy.select(*(child.c[name] for name in element_columns)).where(
+                        child.c[edge.target_column] == sid
+                    )
                 ).mappings():
                     for child_edge in outgoing[edge.target_table]:
                         if child_edge.kind == "child_element":

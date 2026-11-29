@@ -30,7 +30,7 @@ from httk.core.storage import (
     stored_property_projections,
 )
 
-from httk.store.backend.schema import FieldSpec, SchemaError, resolve_schema
+from httk.store.backend.schema import FieldSpec, SchemaError, _large_refusal, resolve_schema
 from httk.store.query.optimade_filters import (
     FilterTranslationError,
     HandlerTable,
@@ -241,6 +241,8 @@ class _MongoQueryContext:
             spec = scope.schema.field(name)
         except SchemaError as error:
             raise MongoStoredPropertyConfigurationError(str(error)) from error
+        if spec.child is not None and spec.child.large:
+            raise MongoStoredPropertyConfigurationError(_large_refusal(scope.schema.cls, name))
         if spec.role not in {"scalar", "encoded"}:
             raise MongoStoredPropertyConfigurationError(
                 f"{scope.schema.cls.__name__}.{name} is not a scalar query field"
@@ -259,6 +261,8 @@ class _MongoQueryContext:
             raise MongoStoredPropertyConfigurationError(
                 f"{parent.schema.cls.__name__}.{name} is not a child or reference scope"
             )
+        if spec.child.large:
+            raise MongoStoredPropertyConfigurationError(_large_refusal(parent.schema.cls, name))
         if spec.child.inline is not None:
             # Inline elements are the scope's items, read like the fields of an element record.
             return self._new_scope(spec.child.inline, parent, spec)

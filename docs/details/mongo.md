@@ -409,7 +409,9 @@ are operational behavior, not guarantees to be inferred from SQL parity.
 
 8. **BSON size ceiling.** Records whose embedded document exceeds MongoDB's
    BSON size ceiling (16 MB) are rejected with `RecordTooLargeError`; SQL has
-   no such ceiling.
+   no such ceiling. A `Large()` field counts with its compressed size, since it
+   is one zlib-compressed `binData` value in the document rather than SQL's
+   chunk rows.
 
 9. **Fetched-object identity.** Fetched-object identity-while-alive is a
    per-store implementation property, not a portable protocol guarantee.

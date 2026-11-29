@@ -53,6 +53,13 @@ Resolution rules (field annotation, then the resulting relational shape):
   cannot be ``None``.
 - another storable frozen dataclass (optionally ``| None``) — a reference:
   one ``name_sid`` foreign-key column.
+- ``Annotated[str, Large()]`` / ``Annotated[bytes, Large()]`` (optionally
+  ``| None``) — a child table ``<parent>_<name>`` of ``bytes`` rows: the value
+  (UTF-8 for ``str``) is zlib-compressed and split into chunks of at most
+  64 KiB, one row each; a non-``None`` value always has at least one chunk.
+  It cannot be combined with ``Indexed``, ``Unique``, ``KeepStored``,
+  ``Shape``, ``Inline``, ``IdentitySkip``, ``IdentitySkipWhenNone`` or a
+  ``dedup="by_value"`` class, and it cannot be queried or projected.
 - ``Annotated[..., Skip()]`` — omitted from storage (the field must have a
   default so instances can be reconstructed without it).
 - ``Annotated[..., IdentitySkip()]`` — stored normally but omitted from
@@ -93,9 +100,12 @@ from httk.core.curation import standard_links
 from httk.core.storage import (
     STORAGE_INFO_ATTRIBUTE,
     DedupPolicy,
+    IdentitySkip,
+    IdentitySkipWhenNone,
     Indexed,
     Inline,
     KeepStored,
+    Large,
     Related,
     Shape,
     Skip,
@@ -162,6 +172,14 @@ def _parent_sid_column(table_name: str) -> str:
 def _index_column(field: str) -> str:
     """Return a child table's element-position column for ``field``."""
     return _bounded_identifier(field, "_index")
+
+
+def _large_refusal(cls: type, field: str) -> str:
+    """Return the refusal message for querying the ``Large`` field ``field`` of ``cls``."""
+    return (
+        f"{cls.__name__}.{field} is stored Large() and can be read only by fetching the record; "
+        f"it cannot be filtered, sorted or projected"
+    )
 
 
 def _present_column(field: str) -> str:
@@ -233,6 +251,7 @@ class ChildTableSpec:
     :param element_columns: The value columns of one element row.
     :param target: The storable element class for foreign-key rows, if any.
     :param inline: The element schema of an ``Inline`` field, if any.
+    :param large: Whether the table holds the compressed chunks of a ``Large`` ``str``/``bytes`` field.
     """
 
     table_name: str
@@ -251,6 +270,9 @@ class ChildTableSpec:
     and fixed-array roles only) produce :attr:`element_columns`; it has no
     store-managed columns and is never a table of its own.
     """
+
+    large: bool = False
+    """True for a ``Large`` field: one ``bytes`` column of zlib-compressed chunks, joined in index order."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -534,6 +556,13 @@ def _build_schema(cls: type, override: StorageInfo | None) -> TableSchema:
             specs.append(spec)
             field_names.add(name)
 
+    if info.dedup == "by_value":
+        for spec in specs:
+            if spec.child is not None and spec.child.large:
+                raise SchemaError(
+                    f"{cls.__name__}.{spec.field}: a Large field cannot be part of a dedup='by_value' class; "
+                    f"by-value matching compares parent columns only"
+                )
     composite_indexes = _resolve_composite_indexes(cls, info, specs)
     declared_names = {field.name for field in dataclasses.fields(cls)}
     declared_names.update(name for name, _prop in _stored_properties(cls))
@@ -655,6 +684,8 @@ def _resolve_field(
     strong_link: StrongLink | None = None
     keep_stored = False
     inline = False
+    large = False
+    identity_skipped = False
     while True:
         origin = typing.get_origin(base)
         if origin is Annotated:
@@ -676,6 +707,10 @@ def _resolve_field(
                     strong_link = marker
                 elif isinstance(marker, Inline):
                     inline = True
+                elif isinstance(marker, Large):
+                    large = True
+                elif isinstance(marker, IdentitySkip | IdentitySkipWhenNone):
+                    identity_skipped = True
             base = arguments[0]
             continue
         if origin is typing.Union or origin is types.UnionType:
@@ -717,7 +752,15 @@ def _resolve_field(
             f"mark the element class's fields instead"
         )
 
-    spec = _resolve_unwrapped_field(cls, table_name, name, base, shape, optional, indexed, unique, derived, inline)
+    if large and (indexed or unique or keep_stored or identity_skipped or shape is not None or inline):
+        raise SchemaError(
+            f"{cls.__name__}.{name}: Large does not combine with Indexed, Unique, KeepStored, Shape, Inline, "
+            f"IdentitySkip or IdentitySkipWhenNone; a Large value is stored only as compressed chunks"
+        )
+
+    spec = _resolve_unwrapped_field(
+        cls, table_name, name, base, shape, optional, indexed, unique, derived, inline, large
+    )
     if keep_stored and spec.shape is not None:
         raise SchemaError(f"{cls.__name__}.{name}: KeepStored does not apply to a Shape-annotated tensor field")
     if related is not None:
@@ -777,12 +820,20 @@ def _resolve_unwrapped_field(
     unique: bool,
     derived: bool,
     inline: bool = False,
+    large: bool = False,
 ) -> FieldSpec:
     if len(name.encode("utf-8")) > _MAX_IDENTIFIER_LENGTH:
         raise SchemaError(
             f"{cls.__name__}.{name}: a stored field name longer than {_MAX_IDENTIFIER_LENGTH} UTF-8 bytes is not "
             f"a portable column name; shorten it"
         )
+    if large:
+        if base is not str and base is not bytes:
+            raise SchemaError(f"{cls.__name__}.{name}: Large applies only to str, bytes, or 'X | None' of those")
+        child = ChildTableSpec(
+            table_name=_child_table_name(table_name, name), element_columns=(ColumnSpec(name, "bytes"),), large=True
+        )
+        return FieldSpec(field=name, python_type=base, role="child", child=child, derived=derived, optional=optional)
     origin = typing.get_origin(base)
     if inline:
         if shape is not None or origin not in (list, tuple):

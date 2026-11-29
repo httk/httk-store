@@ -69,6 +69,7 @@ from httk.store.backend.schema import (
     _parent_sid_column,
     resolve_schema,
 )
+from httk.store.backend.sql.bulk import _insert_rows
 from httk.store.backend.sql.layout import actual_table_names
 from httk.store.backend.sql.mapping import (
     ALT_ID_COLUMN,
@@ -1673,9 +1674,7 @@ class _Merger:
     def _insert_reach(self, reach: sqlalchemy.Table, seeds: list[tuple[str, int]]) -> None:
         if not seeds:
             return
-        self._connection.execute(
-            sqlalchemy.insert(reach), [{"tbl": table_name, SID_COLUMN: sid} for table_name, sid in seeds]
-        )
+        _insert_rows(self._connection, reach, [{"tbl": table_name, SID_COLUMN: sid} for table_name, sid in seeds])
 
     def _insert_role_roots(self, reach: sqlalchemy.Table) -> None:
         """Seed untracked reachability directly from top-level row roles."""
@@ -1909,7 +1908,7 @@ class _Merger:
         self._connection.execute(sqlalchemy.schema.DropTable(map_table, if_exists=True))
         self._connection.execute(sqlalchemy.schema.CreateTable(map_table))
         self._ingest._staging_tables.add(map_table.name)
-        self._connection.execute(sqlalchemy.insert(map_table), [{"old": old, "new": new} for old, new in pairs])
+        _insert_rows(self._connection, map_table, [{"old": old, "new": new} for old, new in pairs])
         return map_table
 
     def _drop_map_table(self, map_table: sqlalchemy.Table) -> None:

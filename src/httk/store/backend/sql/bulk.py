@@ -93,6 +93,7 @@ Two behaviors diverge from the per-record ``save()`` loop:
 
 import contextlib
 import itertools
+import math
 import tempfile
 import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
@@ -107,6 +108,7 @@ from httk.core.storage import (
     project_storage_record,
     resolve_storage_record,
 )
+from sqlalchemy.exc import StatementError
 
 from httk.store.backend.schema import (
     FieldSpec,
@@ -206,6 +208,78 @@ def _sid_sequence(table: sqlalchemy.Table) -> sqlalchemy.Sequence | None:
         return None
     default = table.c[SID_COLUMN].default
     return default if isinstance(default, sqlalchemy.Sequence) else None
+
+
+# Rows per DuckDB array-parameter INSERT; with the text-size cap below, one statement binds at most ~40 MB of text.
+_UNNEST_CHUNK_ROWS = 10_000
+
+# The average str length per row above which a chunk uses executemany: DuckDB's list path loses there.
+_UNNEST_MAX_TEXT_PER_ROW = 4096
+
+
+def _insert_rows(connection: sqlalchemy.Connection, table: sqlalchemy.Table, rows: Sequence[Mapping[str, Any]]) -> None:
+    """Append ``rows`` to ``table``; on DuckDB as one ``INSERT … SELECT unnest(…)`` statement per chunk.
+
+    DuckDB's ``executemany`` runs one prepared execution per row. Here each column is
+    instead bound as one list parameter, after the column type's bind processor has
+    handled every value exactly as ``executemany`` would, and cast to the column's
+    compiled type so all-NULL and BOOLEAN columns keep their types. Equal-length lists
+    unnest positionally, so row order is kept. Batches the list form cannot express
+    identically, or would insert slower, use ``executemany``: rows with differing keys, an
+    omitted column with a client-side default, any table with a binary column (DuckDB
+    unnests BLOB lists far slower than it inserts them row by row), a chunk averaging more
+    than 4 KiB of text per row, and a chunk holding a NaN float (DuckDB's list conversion
+    turns NaN into NULL). Every other dialect always uses ``executemany``.
+
+    :param connection: The connection to insert on.
+    :param table: The destination table.
+    :param rows: The rows, as column-name mappings.
+    :raises sqlalchemy.exc.StatementError: If a column type's bind processor rejects a value.
+    """
+    dialect = connection.dialect
+    keys = rows[0].keys() if rows else None
+    if (
+        dialect.name != "duckdb"
+        or keys is None
+        or any(isinstance(column.type, sqlalchemy.LargeBinary) for column in table.columns)
+        or any(name not in table.c for name in keys)
+        or any(column.default is not None for column in table.columns if column.name not in keys)
+        or any(row.keys() != keys for row in rows)
+    ):
+        connection.execute(sqlalchemy.insert(table), rows)
+        return
+    columns = [column for column in table.columns if column.name in keys]
+    processors = [column.type.dialect_impl(dialect).bind_processor(dialect) for column in columns]
+    floats = [f"p{index}" for index, column in enumerate(columns) if isinstance(column.type, sqlalchemy.Float)]
+    texts = [f"p{index}" for index, column in enumerate(columns) if isinstance(column.type, sqlalchemy.String)]
+    preparer = dialect.identifier_preparer
+    statement = sqlalchemy.text(
+        f"INSERT INTO {preparer.format_table(table)} ({', '.join(preparer.quote(column.name) for column in columns)}) "
+        "SELECT "
+        + ", ".join(
+            f"unnest(CAST(:p{index} AS {column.type.compile(dialect=dialect)}[]))"
+            for index, column in enumerate(columns)
+        )
+    )
+    for start in range(0, len(rows), _UNNEST_CHUNK_ROWS):
+        chunk = rows[start : start + _UNNEST_CHUNK_ROWS]
+        parameters: dict[str, list[Any]] = {}
+        try:
+            for index, (column, processor) in enumerate(zip(columns, processors, strict=True)):
+                values = [row[column.name] for row in chunk]
+                parameters[f"p{index}"] = values if processor is None else [processor(value) for value in values]
+        except Exception as error:
+            # As executemany's DBAPIError.instance wraps a bind processor's error.
+            raise StatementError(
+                f"({type(error).__module__}.{type(error).__name__}) {error}", str(statement), None, error
+            ) from error
+        text_size = sum(len(value) for name in texts for value in parameters[name] if isinstance(value, str))
+        if text_size > _UNNEST_MAX_TEXT_PER_ROW * len(chunk) or any(
+            isinstance(value, float) and math.isnan(value) for name in floats for value in parameters[name]
+        ):
+            connection.execute(sqlalchemy.insert(table), chunk)
+        else:
+            connection.execute(statement, parameters)
 
 
 class BulkIngest:
@@ -1624,7 +1698,7 @@ class BulkIngest:
             if not rows:
                 continue
             self._decide_index(name)
-            self._connection.execute(sqlalchemy.insert(table), rows)
+            _insert_rows(self._connection, table, rows)
             self._inserted_count[name] = self._inserted_count.get(name, 0) + len(rows)
             self._rows_flushed_total += len(rows)
             rows.clear()
@@ -2428,7 +2502,7 @@ class BulkIngest:
             table = store._table(dispatch_name)
             if dispatch_name not in self._preexisting:
                 rows = list(bucket.values())
-                self._connection.execute(sqlalchemy.insert(table), rows)
+                _insert_rows(self._connection, table, rows)
                 self._inserted_count[dispatch_name] = self._inserted_count.get(dispatch_name, 0) + len(rows)
                 continue
             family = self._dispatch_family[dispatch_name]
@@ -2449,7 +2523,7 @@ class BulkIngest:
                         f"entry dispatch {family.name!r} maps content_id {key!r} to a conflicting backing row"
                     )
             if to_insert:
-                self._connection.execute(sqlalchemy.insert(table), to_insert)
+                _insert_rows(self._connection, table, to_insert)
                 self._inserted_count[dispatch_name] = self._inserted_count.get(dispatch_name, 0) + len(to_insert)
 
     def _create_new_indexes(self) -> None:
@@ -2677,7 +2751,7 @@ class BulkIngest:
         self._staging_tables.add(stage_name)
         if columns is not None:
             rows = [{name: row[name] for name in columns} for row in rows]
-        self._connection.execute(sqlalchemy.insert(stage), rows)
+        _insert_rows(self._connection, stage, rows)
         return stage
 
     def _drop_stage(self, stage: sqlalchemy.Table) -> None:

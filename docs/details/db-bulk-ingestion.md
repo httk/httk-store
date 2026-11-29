@@ -230,6 +230,13 @@ and spills to its temporary directory:
 store = DuckdbStore("build.duckdb", checkpoint_threshold="16GB", memory_limit="8GB")
 ```
 
+**Very large values.** DuckDB reads and rewrites a column 2048 rows at a time
+and keeps all of that vector's values in memory at once (up to about one and
+a half times their size, per thread). A run of consecutive rows with multi-megabyte text therefore needs a
+memory limit sized for the largest such run; otherwise a checkpoint over it
+fails with "failed to pin block". When ingesting records whose sizes vary
+widely, ingest them in an order that spreads the large ones out.
+
 ## Parallel ingestion
 
 For the *offline build* of a store from a large stream, `bulk_ingest(workers=N)`

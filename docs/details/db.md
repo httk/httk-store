@@ -15,7 +15,7 @@ The SQL layer is an optional extra (plain `import httk.store` works without it):
 python -m pip install "httk-store[db]"      # SQLite (built into Python) via sqlalchemy
 python -m pip install "httk-store[duckdb]"  # additionally the DuckDB backend
 python -m pip install "httk-store[postgresql]"  # PostgreSQL backend (psycopg 3)
-python -m pip install "httk-store[clickhouse]"  # ClickHouse backend
+python -m pip install "httk-store[clickhouse,parallel]"  # ClickHouse backend (bulk ingestion stages Parquet)
 ```
 
 ## Opening a store
@@ -74,6 +74,29 @@ create raises `ValueError`. The policy is stamped in the store on creation and
 a reopen adopts it; reopening with a different explicit policy raises
 `ValueError`, so changing it means rebuilding the store. Stores created before
 index policies existed open as `indexes="all"`.
+
+### DuckDB resources
+
+DuckDB's own defaults let every database instance use about 80% of system RAM
+and one thread per CPU, which multiplies across parallel processes.
+`DuckdbStore` (and `Backend.duckdb`) caps them per store:
+
+```python
+from httk.store import DuckdbStore
+
+store = DuckdbStore("results.duckdb", entry_records={}, memory_limit="4GB", threads=4)
+```
+
+When `memory_limit` or `threads` is not given, the `HTTK_DUCKDB_MEMORY_LIMIT`
+and `HTTK_DUCKDB_THREADS` environment variables supply it, so a whole process
+tree can be capped at once. The shard databases that the worker processes of a
+parallel `bulk_ingest(workers=N)` open follow the environment variables only,
+not the keywords. `threads` must be a positive integer. `checkpoint_threshold`
+raises the WAL size that triggers an automatic checkpoint (see [Many small DuckDB commits](db-bulk-ingestion.md#performance)),
+and `read_only=True` opens the file without the write lock, so several
+processes can read it at once. DuckDB admits one read-write process per file:
+opening a `DuckdbStore` on a file that another process holds raises `OSError`
+naming the file.
 
 ### Advanced: `Backend` and `SqlStore`
 

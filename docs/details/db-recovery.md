@@ -34,8 +34,8 @@ or child residue. No compensation deletion is attempted. Per-operation dirty
 markers cost one lookup, one upsert, and one conditional delete per touched
 table; a leftover marker arranges a targeted ownerless-child sweep before the
 next write to that table. Sid counters are created and initialized lazily at
-the first allocation for each parent table. `bulk_ingest()` is intentionally unavailable for degraded stores in
-v2.3.0; use ordered `save()` calls.
+the first allocation for each parent table. `bulk_ingest()` is intentionally
+unavailable for degraded stores; use ordered `save()` calls.
 
 Run `store.fsck(known_types=(...))` after a failed degraded writer (or for an
 integrity audit). It repairs missing dispatch rows for main entries, sweeps
@@ -125,9 +125,9 @@ see the [ClickHouse testing guide](../clickhouse-testing.md).
 
 ClickHouse uses KeeperMap metadata and the persisted `bulk-fenced` profile.
 Reads do not acquire a lease. A bulk writer acquires a fresh, never-reused
-token with a strict insert, verifies that exact value during the P2 bulk-entry
-and marker operations, and releases it with an exact-value delete when
-`Backend.dispose()` runs. P3 adds verification around its durable phases. The
+token with a strict insert, verifies that exact value before it writes and
+before it clears the ingest marker, and releases it with an exact-value delete
+when `Backend.dispose()` runs. The
 `ingest_state` marker is also a strict insert and carries the lease token plus
 a fresh per-ingest nonce; it is cleared only by an exact-value delete after a
 successful ingest.

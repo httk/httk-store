@@ -11,7 +11,8 @@
 *httk-store* is a [*httk₂*](https://github.com/httk/httk2) module for data
 management. Built on the stdlib-only contracts and models in *httk-core*, it
 provides in-memory `httk.core.EntryProvider` implementations for the standard
-OPTIMADE entry types (`references`, `files`, `calculations`),
+OPTIMADE entry types (`references`, `files`, `calculations`) and the *httk₂*
+run and data-record types (`_httk_runs`, `_httk_records`),
 property-definition validation on `jsonschema`, and a database storage layer
 that stores plain frozen dataclasses in SQLite, DuckDB, PostgreSQL, or MongoDB,
 makes them queryable through a backend-agnostic search DSL, and serves them

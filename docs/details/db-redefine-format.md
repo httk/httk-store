@@ -186,6 +186,11 @@ The rules for this mapping are:
 - A property projected without `query=` is response-only. A filter on it
   answers 501 "not implemented". `/info/structures` does not tell
   response-only and filterable properties apart.
+- A projection's `members` mapping answers filters on nested names
+  (`name.member`) of a dictionary-valued property, and its `zip_query`
+  answers correlated "zip" filters (`a:b HAS "x":"y"`), usually by pairing
+  sibling child scopes position by position with `context.aligned(...)`.
+  Without `zip_query` a zip filter answers 501 "not implemented".
 
 The responses are plain functions of the fetched record. The declared
 callable type takes `object`, so the example types the argument as

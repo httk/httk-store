@@ -37,8 +37,11 @@ onward to it in the **Details** section of the sidebar.
 
 Use Python 3.12 or newer in a virtual environment, then install from PyPI:
 ```bash
-python -m pip install "httk-store==2.1.0"
+python -m pip install "httk-store[default]"
 ```
+
+The `default` extra adds SQLite storage; the backend extras are listed in
+{doc}`details/db` and {doc}`mongo`.
 
 For a source checkout:
 ```bash

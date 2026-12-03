@@ -296,7 +296,9 @@ print([row.values[0].source_id for row in search.results(v=v)])
 
 The query matches only `ws:job`: `lk` is one linked entry that must satisfy
 both conditions, while a fresh `v.links.external` access constrains an
-independent entry. `bulk_ingest` does not support weak links yet.
+independent entry. A bulk ingest attaches the same links through
+`bulk.save(obj, links={...})`; see
+[Bulk ingestion](details/db-bulk-ingestion.md#contract).
 
 ## Serving requirements and deeper details
 

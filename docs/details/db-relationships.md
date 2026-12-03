@@ -148,12 +148,10 @@ raises `UnsupportedQueryError`; a stored-object RHS works.
 is also served appear as OPTIMADE relationships, carrying `role`/`description`;
 a retracted link disappears from them. The served id is lineage-level, so
 revising a target keeps the same relationship id. `'<type>.id'` filters (HAS,
-HAS ALL, HAS ANY, HAS ONLY) work over exposed weak links. This is route-aware:
-in the library `optimade_filter_searcher` API these id-filters have always
-worked; on the *served* OPTIMADE stored/federation route, `<type>.id`
-relationship filtering only landed this series (before it, a bare
-`references.id` there matched nothing). On the served route the same filter is
-also reachable through the `_httk_relationships.<type>.id` alias. If a reference or child field
+HAS ALL, HAS ANY, HAS ONLY) work over exposed weak links, both in the library
+`optimade_filter_searcher` API and on the *served* OPTIMADE stored/federation
+route. On the served route the same filter is also reachable through the
+`_httk_relationships.<type>.id` alias. If a reference or child field
 *and* an exposed weak link both target the same served class, id-filter binding
 is ambiguous and raises `ValueError`. `StoredEntryFederation` collects these weak-link relationships for SQL-backed sources only; a Mongo-backed federation source does not yet serve link relationships (its per-row relationships channel is empty). Relationships always reflect the live link state regardless of a page's `as_of`: like the lineage-level in-store path, a retraction applies retroactively, so a historic page pairs its rows with the current link state. An unmapped target family falls back to its own served (wire) type name, never the internal one.
 
@@ -165,11 +163,13 @@ be rebuilt (pre-release policy).
 The `StrongLink` marker (see [Strong links](#strong-links-provenance-edges)) is
 the opposite case for the marker itself: it is a code-only declaration, excluded
 from both the schema fingerprint and the content identity, so declaring or
-retyping an edge is invisible to storage. The one layout change it carries *is*
-fingerprinted — `RunEdge` gained a composite `(entry_type, entry_id)` index — so,
-exactly like the [`_httk_source_id` change](db-schema.md#vocabulary), an existing run-bearing store
-opens against the new code as an incompatible layout and must be rebuilt (this
-change is non-additive).
+retyping an edge is invisible to storage. The edge layout itself is
+fingerprinted like any other field: in the link layout, `RunEdge`'s own
+composite `(entry_type, entry_id)` index is part of the shared edge table's
+fingerprint, while an `Inline()` edge field (the built-in layout) is indexed on
+`(entry_id, entry_type)` outside the fingerprint (see Filtering below).
+Switching an edge field between the two layouts changes the fingerprint and
+requires a rebuild.
 
 ### Automatic standard links
 
@@ -210,13 +210,14 @@ in both directions: forward keys (`_httk_has_input`/`_httk_has_artifact`/
 `_httk_has_output`) on the run resource, and derived reverse keys
 (`_httk_is_input`/...) on each targeted entry, with identical label/role payload.
 Reverse blocks derive only from runs in the *same* source store, from the
-latest-main revision per lineage; they are suppressed on a target's `~alts` and
-carried lineage-level on `~revs`.
+latest-main revision per lineage. A reverse block appears only on the entry
+whose id an edge names exactly: a main for `<id>`, an alternative for
+`<id>~<kind>` (see [Alternatives](db-revisions.md#alternatives)). Reverse
+blocks are carried lineage-level on `~revs`.
 
 **Filtering.** The served relationships are filterable through the
 `_httk_relationships.<key>.id HAS ...` extension (the semantic keys plus typed
-aliases), part of the served-route relationship filtering that landed this
-series. On the SQL backends the forward `HAS`, `HAS ANY` and `HAS ALL` filters
+aliases) of the served route. On the SQL backends the forward `HAS`, `HAS ANY` and `HAS ALL` filters
 on a run's own edges are index-driven: the store looks up the named edges by id
 and then their runs, so the cost follows the number of matches, not the number
 of runs. For that, an `Inline()` edge field (the built-in layout) indexes its

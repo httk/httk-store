@@ -52,7 +52,15 @@ only reaches storage in `IdentitySkip` fields or records that are not
 content-deduplicated. `X | None` makes fields
 nullable, rationals and datetimes are encoded by value codecs, lists and tuples
 become child tables, and nested storable dataclasses become foreign keys (saved
-recursively first). Classes you cannot modify can be described externally with
+recursively first). The CIF decimals `DecimalScalar` and `DecimalVector` are
+stored exactly as their token text, such as `"1.2345(6)"`, in one text column
+with no float companion, so only equality filters are meaningful on them. A
+`list[T | None]` or `tuple[T | None, ...]` of a scalar or codec type `T` stores
+`None` elements, while a `None` element in a list declared without `| None`
+raises `ValueError`. A stored field name may be at most 63 UTF-8 bytes long
+(the portable identifier limit; a longer one raises `SchemaError`); see
+[Physical names](db-schema.md#physical-names) for derived table and column
+names. Classes you cannot modify can be described externally with
 `register_schema_override`. A class-level `StorageInfo(links=...)` declaration
 adds store-managed, lineage-following associations that live outside record
 fields (see [Weak links](db-relationships.md#weak-links)).
@@ -195,6 +203,15 @@ check records without a store, for example in parallel workers, call
 stamped, so it never affects reopening.
 Optional child fields use presence columns, so `None` remains distinct from an
 empty child value.
+
+Fields marked `IdentitySkip` are metadata outside content identity. When a save
+deduplicates onto an existing row, its metadata must agree with the stored row,
+or the save raises `EntryMetadataConflictError`. A field also marked
+`KeepStored` is never compared: the first non-null value wins, so a stored
+value is kept and a stored `None` is filled in place from a later save of the
+same content (the fill creates no revision). `FileRecord` marks its location
+and file attributes this way, which is how a lost file's `url` comes back (see
+[Lost files and `relocate_file`](db-recovery.md#lost-files-and-relocate_file)).
 
 A store that declares entry families refuses, with `ValueError` and before any
 table is created, a top-level save in two cases: the object's entry type names

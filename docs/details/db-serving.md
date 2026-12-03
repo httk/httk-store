@@ -36,3 +36,23 @@ For a runnable end-to-end example, see
 [Serving a database as an OPTIMADE API](https://docs.httk.org/httk-serve/dev/main/examples/serve_as_optimade.html)
 in *httk-serve*. Serving integration tests live there too, so *httk-store*
 can be developed and released without installing its downstream consumer.
+
+## Exporting a dataset
+
+`httk store export STORE-FILE OUT.ZIP` (or `httk.store.export_dataset(store,
+out)` from Python) writes a zip archive holding a consistent snapshot of a
+SQLite store, taken with SQLite's backup API, beside every OPTIMADE entry-type
+and property definition its declared families serve, and a `manifest.json`
+recording the store's SHA-256 digest and its family declaration. A reader can
+therefore interpret the data without the Python packages that wrote it:
+
+```console
+$ httk store export results.sqlite results-dataset.zip
+exported dataset to /path/to/results-dataset.zip
+```
+
+DuckDB stores are refused, because a safe single-file snapshot of them is not
+implemented. Two differing definitions under one definition id, or a family
+with no entry-type definition, raise an error instead of being exported.
+Property definitions are compared and exported without their
+`x-optimade-requirements`, which refine a property per entry type.

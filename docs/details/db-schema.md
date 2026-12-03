@@ -91,6 +91,23 @@ identity. Adding it therefore changes the
 `core_run` schema fingerprint and requires rebuilding existing stores; it is not
 an additive `upgrade=True` change.
 
+### Physical names
+
+The store derives every physical name from the record layout: tables, child
+and link tables, columns, bookkeeping columns such as `<table>_sid`,
+`<field>_index`, `<field>_present` and `<field>_exact`, sid sequences,
+dispatch columns and staging tables. A derived name of at most 63 UTF-8 bytes,
+the portable identifier limit (PostgreSQL truncates longer ones), is used
+verbatim. A longer name is shortened deterministically: it keeps its
+bookkeeping suffix and replaces the tail of its body with `_` and the first 8
+hex digits of the SHA-256 of the full name, so long names that share a prefix
+stay distinct. Two layout objects that still end up with the same name are
+rejected when the layout is built. Index and constraint names are shortened
+the same way. A stored field name is never shortened: one longer than 63 UTF-8
+bytes raises `SchemaError`. Served OPTIMADE property names, filters and search
+DSL paths always use the logical field names, never the shortened physical
+ones.
+
 ### Applying a purely additive change with `upgrade=True`
 
 When the *only* difference is additive, the reopen is applied instead of

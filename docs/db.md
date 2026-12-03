@@ -22,6 +22,9 @@ The class names the engine and the argument is only the location:
 `DuckdbStore("results.duckdb")`, `PostgresqlStore(url)`, `ClickhouseStore(url)`.
 A store built this way owns its database connection and disposes it on
 `store.close()` or when leaving a `with SqliteStore(...) as store:` block.
+`DuckdbStore` also caps DuckDB's memory and threads (`memory_limit=`,
+`threads=`, or the `HTTK_DUCKDB_MEMORY_LIMIT` and `HTTK_DUCKDB_THREADS`
+environment variables); see [DuckDB resources](details/db.md#duckdb-resources).
 
 **Advanced: `Backend` and `SqlStore`.** Use the two-object form
 `SqlStore(Backend.sqlite("results.sqlite"))` when you need a custom SQLAlchemy
@@ -32,6 +35,10 @@ importable from `httk.store`.
 
 Records are content-addressed (`content_id`) as well as locally numbered
 (`sid`), and identical content saves to one row however many times it arrives.
+Two field markers change only the physical layout: `Inline()` stores a tuple of
+small dataclasses as rows of one child table, and `Large()` stores a big `str`
+or `bytes` value as compressed chunks (see
+[Declaring a storable class](details/db-records.md#declaring-a-storable-class)).
 
 Stores trust what they are given: a record class's `__httk_validate__` runs only
 when asked to, through `validate_records=True` on the store or `validate=True`
@@ -74,6 +81,10 @@ To store structures in a table layout of your own, such as a separate sites tabl
 
 `store.reclaim_space("full")` shrinks a store after deletions or a long build of
 small saves; see [Reclaiming space](details/db-recovery.md#reclaiming-space).
+
+`httk store export STORE-FILE OUT.ZIP` packs a SQLite store together with the
+OPTIMADE definitions it serves; see
+[Exporting a dataset](details/db-serving.md#exporting-a-dataset).
 
 (serving-application-records)=
 ## Serving application records
@@ -119,3 +130,7 @@ declaration APIs.
 
 Registered core records such as `Run` and `FileRecord` may be listed in `records=`
 next to the decorated classes to serve `_httk_runs` and `files` as well.
+A listed class that is neither decorated nor registered raises `ValueError`
+naming both remedies, and so do two listed classes whose families serve the
+same entry type (for example a `DataEntryRecord` subclass beside `DataRecord`,
+which both serve `_httk_records`): serve only one of them.

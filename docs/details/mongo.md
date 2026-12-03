@@ -341,14 +341,13 @@ consumer contract.
 
 Stored properties that use `scaled_exact_equal()` (or another predicate that
 needs exact client verification) have an important Mongo-specific cost. The
-client-side evaluator is authoritative over hydrated records. In the Phase 5
-implementation, the server prefilter is the degenerate, empty, trivially
-conservative prefilter: every candidate backing is transferred to the client
-for exact evaluation. The result iterator over-fetches candidates and applies
+client-side evaluator is authoritative over hydrated records. The server
+prefilter is currently the degenerate, empty, trivially conservative
+prefilter: every candidate backing is transferred to the client for exact
+evaluation. The result iterator over-fetches candidates and applies
 offsets, limits, counts, and page assembly only after verification. This has
 the same per-row evaluation asymptotics as SQL's UDF full scan, plus candidate
-transfer cost; the approved epsilon-window prefilter remains a follow-up
-optimization.
+transfer cost; an epsilon-window prefilter is a planned optimization.
 
 ## Entry providers and federation
 
@@ -382,18 +381,16 @@ are operational behavior, not guarantees to be inferred from SQL parity.
 4. **Orphan documents.** Unreachable orphan documents, for any dedup policy,
    can exist between a degraded-mode crash or dedup-discard and the next fsck.
    Degraded-mode compensation deletes nothing; fsck is the collector.
-   SQL's v2.3.0 degraded SQLite profile follows the same main/dependency role
+   SQL's degraded SQLite profile follows the same main/dependency role
    and fsck model; see [the SQL permanentization section](db-recovery.md#permanentization-degraded-writes-and-fsck).
 
 5. **Client-verified exact predicates.** `scaled_exact_equal()` and any
-   client-verified predicate cost client-side verification and over-fetch. If
-   the packet-level non-pageable fallback is taken, it requires separate
-   maintainer sign-off. In the Phase 5 state, the server prefilter is the
-   degenerate empty, trivially conservative one: such plans transfer every
-   candidate backing to the client for exact evaluation. They have the same
-   per-row evaluation asymptotics as SQL's UDF full scan, but with candidate
-   transfer cost. The epsilon window remains an approved follow-up
-   optimization.
+   client-verified predicate cost client-side verification and over-fetch.
+   The server prefilter is currently the degenerate empty, trivially
+   conservative one: such plans transfer every candidate backing to the client
+   for exact evaluation. They have the same per-row evaluation asymptotics as
+   SQL's UDF full scan, but with candidate transfer cost. An epsilon-window
+   prefilter is a planned optimization.
 
 6. **Fsck exclusion and stale-lock administration.** fsck blocks all writes for
    its duration. Cross-process exclusion is an advisory lease handshake.

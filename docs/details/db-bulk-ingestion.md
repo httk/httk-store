@@ -4,21 +4,9 @@ For SQLite, DuckDB, and PostgreSQL, `store.bulk_ingest()` is a faster path than
 a `save()` loop for **building a store from scratch or appending a large
 increment** to one. It returns a
 `httk.store.backend.sql.bulk.BulkIngest` context manager that mirrors `save()` but buffers
-encoded rows with pre-assigned sids and appends them in `executemany` batches
-inside one transaction, instead of one statement round-trip and an in-database
+encoded rows with pre-assigned sids and appends them in batches inside one
+transaction, instead of one statement round-trip and an in-database
 deduplication protocol per record. It is a near drop-in for the save loop:
-
-ClickHouse bulk ingestion is currently fresh-store-only and stops at the P2
-lease-plus-marker boundary until P3 supplies its nontransactional loader and
-finalizer. It does not provide rollback or exact restoration; marker residue
-fails closed and the default recovery is drop-and-reingest.
-
-**`NaN` floats.** Bulk ingest stores `NaN` exactly as `save()` does. On
-PostgreSQL the deferred and parallel paths stage rows through SQLite shards,
-which cannot represent `NaN`; the workers record every `NaN` cell, in scalar
-and list-of-floats (child) fields alike, and the load restores it. A SQLite
-store cannot hold `NaN` at all, so every SQLite ingest path raises `ValueError`
-naming the table and column, like `save()`.
 
 ```python
 # Per-record save loop
@@ -36,6 +24,27 @@ with store.bulk_ingest() as bulk:
 
 Reach for it when the increment is large; for a handful of records the ordinary
 `save()` path is simpler and the round-trips it saves are negligible.
+
+On DuckDB each table's rows go in as one `INSERT … SELECT unnest(...)` per
+10,000-row chunk, every column bound as one array parameter, because DuckDB
+runs an `executemany` as one prepared execution per row. Batches that the array
+form cannot store identically, binary (`Large()` chunk) tables, and chunks
+averaging more than 4,096 characters of text per row keep `executemany`, as every other
+backend does.
+
+ClickHouse bulk ingestion is fresh-store-only and always uses the deferred
+finalizer (`finalize="parity"` raises `RuntimeError`). It stages rows as
+Parquet, so it needs the `httk-store[clickhouse,parallel]` extras. It is
+nontransactional: it provides no rollback or exact restoration, its marker
+residue fails closed, and the default recovery is drop-and-reingest (see
+[ClickHouse bulk-fenced writes](db-recovery.md#clickhouse-bulk-fenced-writes)).
+
+**`NaN` floats.** Bulk ingest stores `NaN` exactly as `save()` does. On
+PostgreSQL the deferred and parallel paths stage rows through SQLite shards,
+which cannot represent `NaN`; the workers record every `NaN` cell, in scalar
+and list-of-floats (child) fields alike, and the load restores it. A SQLite
+store cannot hold `NaN` at all, so every SQLite ingest path raises `ValueError`
+naming the table and column, like `save()`.
 
 ## Contract
 
@@ -58,8 +67,8 @@ behind; subsequent opens reject that store and require dropping and re-ingesting
 it.
 
 These transaction and restoration guarantees do not apply to ClickHouse. Its
-nontransactional P3 ingest will use the marker as a fail-closed recovery gate;
-an interrupted marker defaults to drop-and-re-ingest.
+nontransactional ingest uses the marker as a fail-closed recovery gate; an
+interrupted marker defaults to drop-and-re-ingest.
 
 **Deduplication and uniqueness are post-conditions, not per-row checks.** Within
 the stream, records deduplicate set-wise in memory by the class's
@@ -266,6 +275,10 @@ $ pip install "httk-store[duckdb,parallel]"
 ```
 
 SQLite workers write one native shard database each and need no extra dependency.
+On DuckDB each worker opens its own shard database, so cap DuckDB's memory and
+threads per process with the `HTTK_DUCKDB_MEMORY_LIMIT` and
+`HTTK_DUCKDB_THREADS` environment variables (see
+[DuckDB resources](db.md#duckdb-resources)).
 
 **Empty target only.** Parallel mode is for building a fresh store, not for
 appending: opening `workers>1` on a store that already holds application rows is

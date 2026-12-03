@@ -51,12 +51,28 @@ assert {r["__id"] for r in records} == {"ref-1", "ref-2"}
 assert records[0]["type"] == "references"
 ```
 
+`RunEntryProvider` and `DataRecordEntryProvider` serve the *httk₂* `Run` and
+`DataRecord` models the same way, as the `_httk_runs` and `_httk_records` entry
+types. A run serves `_httk_source_id`, `_httk_name`, `_httk_started_at`,
+`_httk_finished_at`, `_httk_workflow_declaration_uri` and
+`_httk_workflow_definition_uri`, and its `StrongLink` edges as provenance
+relationships:
+
+```python
+from httk.core import Run
+from httk.store import RunEntryProvider
+
+runs = RunEntryProvider({"run-1": Run(source_id="workspace-7:job-19", name="relax")})
+assert list(runs.entry_types()) == ["_httk_runs"]
+assert runs.property_keys("_httk_runs")["_httk_name"] == "name"
+```
+
 ### Discovery through the registry
 
-The three providers self-register when `httk.core` discovers the module, under
-the names `store-references`, `store-files`, and `store-calculations` (the
-database-backed provider of {doc}`db` registers alongside them as
-`store-db-store`). A serving module (such as *httk-serve*) can therefore
+The providers self-register when `httk.core` discovers the module, under
+the names `store-references`, `store-files`, `store-calculations`,
+`store-runs` and `store-records` (the database-backed provider of {doc}`db`
+registers alongside them as `store-db-store`). A serving module (such as *httk-serve*) can therefore
 find them through the registry without importing httk-store directly:
 
 ```python

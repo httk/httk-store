@@ -10,6 +10,7 @@ import os
 import threading
 import time
 import typing
+import weakref
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
@@ -398,7 +399,9 @@ class MongoStore:
         self._identity = IdentityCaches()
         self._write_lock = threading.RLock()
         self._local = threading.local()
-        self._failed_identities: set[tuple[type, int]] = set()
+        # Sources whose save failed, keyed like the identity caches on (record type, id(source)); see
+        # _mark_failed for why a recycled id never inherits an entry.
+        self._failed_identities: dict[tuple[type, int], Any] = {}
         hello = database.client.admin.command("hello")
         self._max_bson_size = int(hello.get("maxBsonObjectSize", 16 * 1024 * 1024))
         if not database.supports_transactions:
@@ -1576,7 +1579,8 @@ class MongoStore:
     def _publish_transaction_cache(self, transaction: _TransactionState) -> None:
         for (cls, sid), (obj, cache_instance) in transaction.pending.items():
             self._identity._remember(cls, sid, obj, cache_instance=cache_instance)
-        self._failed_identities.difference_update(transaction.pending_sids)
+        for key in transaction.pending_sids:
+            self._failed_identities.pop(key, None)
 
     @contextlib.contextmanager
     def _transaction_scope(self) -> typing.Iterator[None]:
@@ -1602,7 +1606,7 @@ class MongoStore:
                     except BaseException:
                         self._abort(session)
                         self._identity._clear_identity_caches()
-                        self._failed_identities.update(transaction.pending_sids)
+                        self._mark_failed({(cls, id(obj)): obj for (cls, _), (obj, _) in transaction.pending.items()})
                         raise
                     else:
                         self._advance_store_timestamp_mark(transaction.store_timestamp)
@@ -1924,11 +1928,26 @@ class MongoStore:
                     and saved_type not in self._entry_record_types
                     and not _keeps_stored(saved_type),
                 )
-                self._failed_identities.discard((saved_type, identity))
+                self._failed_identities.pop((saved_type, identity), None)
             return sid
         except BaseException:
-            self._failed_identities.update(self._projection_sources(projection))
+            self._mark_failed(self._projection_sources(projection))
             raise
+
+    def _mark_failed(self, sources: Mapping[tuple[type, int], Any]) -> None:
+        """Remember that saving each of ``sources`` (keyed by record type and ``id()``) failed.
+
+        An entry is dropped when its source dies, as in the identity caches, so a later object that reuses the
+        address is not mistaken for the failed one. A source that cannot be weakly referenced is held instead,
+        which keeps its address from being reused while it is marked.
+        """
+        for key, source in sources.items():
+            try:
+                weakref.finalize(source, self._failed_identities.pop, key, None)
+            except TypeError:
+                self._failed_identities[key] = source
+            else:
+                self._failed_identities[key] = None
 
     def _save_implicit_transaction(
         self,

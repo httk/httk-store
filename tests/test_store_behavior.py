@@ -9,6 +9,7 @@ belong in the backend-neutral query and paging suites.
 """
 
 import datetime
+import gc
 from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from fractions import Fraction
@@ -597,6 +598,26 @@ def test_store_trusts_records_unless_validation_is_requested(store_factory):
         validating.replace(validating.fetch(RejectingRecord, kept, eager=True), RejectingRecord(8))
     validating.replace(validating.fetch(RejectingRecord, kept, eager=True), RejectingRecord(9), validate=False)
     assert RejectingRecord.calls == [4, 5, 6, 8]
+
+
+@pytest.mark.parametrize("transactions", ["never", "require"])
+def test_a_failed_save_is_forgotten_when_its_record_dies(store_factory, transactions):
+    """A record whose save failed stops being marked when it dies, so a later record at its address resolves.
+
+    MongoStore remembers failed sources by ``id()``; a fetched record reusing a dead one's address must not
+    read as never stored (that made ``replace`` refuse a freshly fetched predecessor).
+    """
+    if store_factory._backend != "mongo":
+        pytest.skip("only MongoStore remembers failed saves")
+    store = store_factory(transactions=transactions)
+    rejected = RejectingEnvelope("nested", RejectingRecord(4))
+    with pytest.raises(ValueError, match="rejected value 4"):
+        store.save(rejected, validate=True)
+    marked = set(store._failed_identities)
+    assert (RejectingRecord, id(rejected.record)) in marked
+    del rejected
+    gc.collect()
+    assert not marked & set(store._failed_identities)
 
 
 def test_validation_treats_fetched_rows_as_their_record_class(store_factory):

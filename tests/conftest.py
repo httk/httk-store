@@ -53,6 +53,26 @@ os.environ.setdefault("HTTK_DUCKDB_MEMORY_LIMIT", _duckdb_test_memory_limit())
 # thousands of threads against task limits. An exported value always wins.
 os.environ.setdefault("HTTK_DUCKDB_THREADS", "2")
 
+
+def _small_duckdb_default_connection() -> None:
+    # duckdb_engine reads DuckDB's reserved keywords through the process-wide default
+    # connection, which takes no config: on DuckDB 2 that is about 140 threads in every
+    # test process. Give each one a small default connection before any engine exists.
+    try:
+        import duckdb
+    except ImportError:
+        return
+    install = getattr(duckdb, "set_default_connection", None)  # DuckDB 1.1 and later
+    if install is None:
+        return
+    config: dict[str, object] = {"threads": 1}
+    if int(duckdb.__version__.split(".")[0]) >= 2:
+        config["async_threads"] = 1
+    install(duckdb.connect(config=config))
+
+
+_small_duckdb_default_connection()
+
 from httk.store.backend.sql import Backend, SqlStore
 
 

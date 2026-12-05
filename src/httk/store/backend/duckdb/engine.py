@@ -13,6 +13,9 @@ if TYPE_CHECKING:
 def _resource_config(memory_limit: str | None = None, threads: int | None = None) -> dict[str, Any]:
     """Return the DuckDB ``memory_limit``/``threads`` connection config, with environment fallbacks.
 
+    On DuckDB 2.0 and later a ``threads`` cap also caps ``async_threads``, which otherwise
+    starts four threads per CPU in every instance whatever ``threads`` says.
+
     :param memory_limit: A DuckDB ``memory_limit`` such as ``"1GB"``; ``None`` falls
         back to ``HTTK_DUCKDB_MEMORY_LIMIT``.
     :param threads: A positive DuckDB ``threads`` cap; ``None`` falls back to
@@ -34,6 +37,8 @@ def _resource_config(memory_limit: str | None = None, threads: int | None = None
         raise ValueError(f"threads must be a positive integer, got {threads!r}")
     else:
         config["threads"] = threads
+    if "threads" in config and int(importlib.import_module("duckdb").__version__.split(".")[0]) >= 2:
+        config["async_threads"] = config["threads"]  # DuckDB 1.x has no such setting and refuses it
     return config
 
 
@@ -57,9 +62,11 @@ def database(
         environment variable (if set) supplies the cap instead, so process trees
         can be memory-guarded wholesale.
     :param threads: An optional cap on DuckDB's worker ``threads`` (a positive
-        integer). DuckDB's own default is one thread per CPU per instance, which
-        multiplies across parallel processes; when this parameter is ``None`` the
-        ``HTTK_DUCKDB_THREADS`` environment variable (if set) supplies the cap.
+        integer), and on DuckDB 2.0 and later on its ``async_threads`` too (four
+        per CPU by default). DuckDB's own default is one thread per CPU per
+        instance, which multiplies across parallel processes; when this parameter
+        is ``None`` the ``HTTK_DUCKDB_THREADS`` environment variable (if set)
+        supplies the cap.
     :param checkpoint_threshold: An optional DuckDB ``checkpoint_threshold`` (WAL
         size that triggers an automatic checkpoint) such as ``"16GB"``; ``None``
         keeps DuckDB's default (16 MiB). Each automatic checkpoint rewrites the

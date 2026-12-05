@@ -20,6 +20,19 @@ def test_threads_parameter_caps_duckdb(monkeypatch: pytest.MonkeyPatch) -> None:
         assert _threads(store) == 2
 
 
+def test_threads_cap_bounds_the_os_threads_of_an_instance(monkeypatch: pytest.MonkeyPatch) -> None:
+    # DuckDB 2.0 also starts async_threads (4 per CPU by default): the cap must cover them.
+    import duckdb
+
+    monkeypatch.delenv("HTTK_DUCKDB_THREADS", raising=False)
+    with DuckdbStore(threads=2, entry_records={}) as store:
+        assert _threads(store) == 2
+        if int(duckdb.__version__.split(".")[0]) >= 2:
+            with store._database.engine.connect() as connection:  # pyright: ignore[reportPrivateUsage]
+                setting = connection.execute(sqlalchemy.text("SELECT current_setting('async_threads')"))
+                assert int(setting.scalar_one()) == 2
+
+
 def test_threads_environment_fallback(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("HTTK_DUCKDB_THREADS", "2")
     with DuckdbStore(entry_records={}) as store:

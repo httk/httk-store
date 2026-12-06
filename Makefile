@@ -205,16 +205,20 @@ postgres-stop:
 	@docker rm --force "$(POSTGRES_DEV_CONTAINER)" >/dev/null 2>&1 && echo "PostgreSQL stopped" || echo "PostgreSQL is not running"
 
 test:
-	HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(TEST_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,8) $(PYTHON) -m pytest
+	HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(TEST_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,8) $(PYTHON) -m pytest -m "not extended and not timing"
+	HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(TEST_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,8) $(PYTHON) -m pytest -m "timing and not extended" -n 0
 
 test_fastfail:
-	HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(TEST_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,8) $(PYTHON) -m pytest -q -x
+	HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(TEST_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,8) $(PYTHON) -m pytest -m "not extended and not timing" -q -x
+	HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(TEST_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,8) $(PYTHON) -m pytest -m "timing and not extended" -n 0 -q -x
 
 test-extended:
-	HTTK_TEST_PROFILE=extended HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(EXTENDED_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(EXTENDED_TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,24) $(PYTHON) -m pytest -q -m ""
+	HTTK_TEST_PROFILE=extended HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(EXTENDED_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(EXTENDED_TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,24) $(PYTHON) -m pytest -q -m "not timing"
+	HTTK_TEST_PROFILE=extended HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(EXTENDED_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(EXTENDED_TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,24) $(PYTHON) -m pytest -q -m timing -n 0
 
 test-extended-fastfail:
-	HTTK_TEST_PROFILE=extended HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(EXTENDED_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(EXTENDED_TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,24) $(PYTHON) -m pytest -q -m "" -x
+	HTTK_TEST_PROFILE=extended HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(EXTENDED_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(EXTENDED_TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,24) $(PYTHON) -m pytest -q -m "not timing" -x
+	HTTK_TEST_PROFILE=extended HTTK_DUCKDB_TEST_MEMORY_BUDGET_MB=$(EXTENDED_DUCKDB_MEMORY_BUDGET_MB) timeout --foreground $(EXTENDED_TEST_TIMEOUT_SECONDS) $(call TEST_MEMGUARD,24) $(PYTHON) -m pytest -q -m timing -n 0 -x
 
 benchmarks:
 	timeout --foreground $(BENCHMARK_TIMEOUT_SECONDS) $(call MEMGUARD,12) $(PYTHON) benchmarks/bench50_parallel.py --workers 1 4 --replicate 5 --mode distinct --finalize parity

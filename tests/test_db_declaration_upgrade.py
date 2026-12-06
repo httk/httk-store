@@ -16,6 +16,7 @@ from typing import Annotated, Any, ClassVar, cast
 
 import pytest
 import sqlalchemy
+from conftest import time_limit
 from httk.core.storage import IdentitySkip, Indexed, StorageInfo, Unique, content_id
 from postgres_support import POSTGRES_PARAM, postgres_database
 from sqlalchemy.exc import IntegrityError
@@ -986,6 +987,7 @@ def _hold_read_only_transaction(path: str, seconds: float, ready: Any) -> None:
             time.sleep(seconds)
 
 
+@pytest.mark.timing
 def test_read_only_transaction_does_not_block_another_process_writer(tmp_path: Any) -> None:
     import multiprocessing
 
@@ -994,16 +996,17 @@ def test_read_only_transaction_does_not_block_another_process_writer(tmp_path: A
         opened(database, UpA).save(UpA(1))
     context = multiprocessing.get_context("spawn")
     ready = context.Event()
-    holder = context.Process(target=_hold_read_only_transaction, args=(path, 3.0, ready))
+    hold = 2 * time_limit(1.5)  # the reader outlasts the writer's limit, so a blocked save fails it
+    holder = context.Process(target=_hold_read_only_transaction, args=(path, hold, ready))
     holder.start()
     try:
         assert ready.wait(30)
         with Backend.sqlite(path) as database:
             started = time.monotonic()
             opened(database, UpA).save(UpA(2))
-            assert time.monotonic() - started < 1.5  # not held up by the reader's scope
+            assert time.monotonic() - started < time_limit(1.5)  # not held up by the reader's scope
     finally:
-        holder.join(30)
+        holder.join(hold + 30)
     assert holder.exitcode == 0
 
 

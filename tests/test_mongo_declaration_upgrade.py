@@ -16,6 +16,7 @@ from collections.abc import Callable, Iterator, Mapping
 from typing import Any, cast
 
 import pytest
+from conftest import time_limit
 from httk.core.storage import content_id
 from pymongo.errors import BulkWriteError
 from test_db_declaration_upgrade import (
@@ -762,6 +763,7 @@ def test_dead_upgraders_lease_is_cleared_with_clear_stale_lock(
     assert_fsck_clean(store)
 
 
+@pytest.mark.timing
 def test_upgrade_gives_up_when_writers_do_not_drain(
     mongo_test_database: MongoDatabase, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -784,7 +786,7 @@ def test_upgrade_gives_up_when_writers_do_not_drain(
         started = time.monotonic()
         with pytest.raises(StorageLayoutUpgradeRequiredError) as error:
             opened(database, UpA, UpB, upgrade=True)
-        assert time.monotonic() - started < 10
+        assert time.monotonic() - started < time_limit(10)
         assert error.value.remedy == "retry"
         assert error.value.hint is not None and "did not finish" in error.value.hint
         assert database.database[METADATA_COLLECTION].find_one({"_id": "lease/fsck"}) is None

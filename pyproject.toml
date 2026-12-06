@@ -100,6 +100,7 @@ testpaths = ["tests"]
 addopts = "-n 4 --dist loadgroup -m 'not extended'"
 markers = [
   "extended: full-depth test case; selected only by the extended test profile",
+  "timing: asserts a wall-clock limit; run serially after the parallel pass",
 ]
 
 [tool.ruff]

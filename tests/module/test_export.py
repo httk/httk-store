@@ -110,7 +110,8 @@ def test_export_is_reproducible(tmp_path: Path) -> None:
 
 
 def test_structure_export_contains_extended_family_definition(tmp_path: Path) -> None:
-    atomistic = pytest.importorskip("httk.atomistic")
+    from httk import atomistic
+
     source = tmp_path / "structures.sqlite"
     output = tmp_path / "structures.zip"
     from httk.atomistic import Cell, Sites, Species, StructureEntry, UnitcellStructure, UnitcellStructureRecord

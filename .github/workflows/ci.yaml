@@ -96,12 +96,12 @@ jobs:
         run: pip install -e ".[dev,ci]"
 
       - name: Run the default test profile
-        run: python -m pytest tests/ -q
+        run: python -m pytest tests/module -q
 
       - name: Run the extended test profile
         env:
           HTTK_TEST_PROFILE: extended
-        run: python -m pytest tests/ -q -m ""
+        run: python -m pytest tests/module -q -m ""
 
       - name: Stop MongoDB
         if: always()
@@ -165,13 +165,13 @@ jobs:
       - name: Run the default test profile
         env:
           HTTK_TEST_MAX_RSS_GB: "9"
-        run: timeout --foreground 900 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/ -q
+        run: timeout --foreground 900 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/module -q
 
       - name: Run the extended test profile
         env:
           HTTK_TEST_PROFILE: extended
           HTTK_TEST_MAX_RSS_GB: "9"
-        run: timeout --foreground 1200 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/ -q -m ""
+        run: timeout --foreground 1200 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/module -q -m ""
 
       - name: Dump ClickHouse logs on failure
         if: failure()
@@ -223,13 +223,13 @@ jobs:
       - name: Run the default test profile
         env:
           HTTK_TEST_MAX_RSS_GB: "9"
-        run: timeout --foreground 900 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/ -q
+        run: timeout --foreground 900 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/module -q
 
       - name: Run the extended test profile
         env:
           HTTK_TEST_PROFILE: extended
           HTTK_TEST_MAX_RSS_GB: "9"
-        run: timeout --foreground 1200 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/ -q -m ""
+        run: timeout --foreground 1200 python -m httk.core.memguard --max-rss-gb "$HTTK_TEST_MAX_RSS_GB" -- python -m pytest tests/module -q -m ""
 
       - name: Dump PostgreSQL logs on failure
         if: failure()

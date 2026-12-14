@@ -17,7 +17,8 @@ def test_standard_data_entry_types_have_only_the_portable_core_fields(name: str)
 
 
 def test_standard_structures_definition_has_the_expected_portable_fields():
-    pytest.importorskip("httk.atomistic")
+    import httk.atomistic  # noqa: F401
+
     structures = load_entry_type_definition("https://schemas.optimade.org/defs/v1.3/entrytypes/optimade/structures")
     assert portable_query_fields(structures) == (
         "id",

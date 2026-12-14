@@ -29,8 +29,9 @@ import sys
 from pathlib import Path
 
 import pytest
+from conftest import REPO_ROOT
 
-EXAMPLES_DIR = Path(__file__).resolve().parent.parent / "examples"
+EXAMPLES_DIR = REPO_ROOT / "examples"
 
 #: Wall-clock budget for one example. A hung example must fail the run, not block it.
 EXAMPLE_TIMEOUT_SECONDS = 120

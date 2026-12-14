@@ -16,6 +16,7 @@ from httk.core import FracScalar, FracVector
 from httk.core.storage import Indexed, Shape, Skip, StorageInfo, Unique, stored_property
 from postgres_support import POSTGRES_PARAM, postgres_database
 
+import httk.store
 from httk.store.backend.schema import resolve_schema
 from httk.store.backend.sql import Backend, SqlStore
 from httk.store.backend.sql.mapping import sqlalchemy_metadata, table_for
@@ -429,7 +430,7 @@ def test_file_backed_duckdb_persists_and_continues_sids(tmp_path):
 
 def _subprocess_env() -> dict[str, str]:
     env = dict(os.environ)
-    src = str(pathlib.Path(__file__).resolve().parent.parent / "src")
+    src = str(pathlib.Path(httk.store.__file__).resolve().parents[2])
     env["PYTHONPATH"] = src + os.pathsep + env.get("PYTHONPATH", "")
     return env
 

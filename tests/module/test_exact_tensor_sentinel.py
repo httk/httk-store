@@ -2,12 +2,13 @@
 
 from dataclasses import dataclass
 from fractions import Fraction
-from pathlib import Path
 from typing import Annotated, ClassVar
 
+import httk.atomistic
 import httk.core
 import pytest
 import sqlalchemy
+from conftest import TESTS_DIR
 from httk.core import FracVector
 from httk.core.storage import Indexed, Shape, StorageInfo, Unique, content_id
 
@@ -16,11 +17,9 @@ from httk.store.backend.schema import resolve_schema
 from httk.store.backend.sql import Backend, SqlStore
 from httk.store.backend.sql.searcher import SqlColumn
 
-pytest.importorskip("httk.atomistic")
-
 pytestmark = pytest.mark.xdist_group("bulk-heavy")
 
-COD = Path(__file__).parent / "fixtures" / "cod" / "1000008.cif"
+COD = TESTS_DIR / "fixtures" / "cod" / "1000008.cif"
 SITES = "atomistic_sites_reduced_coords"
 
 

@@ -1,20 +1,18 @@
 """``bulk_ingest(workers>1)`` accepts view objects, which cross into forked workers by pickle."""
 
-from pathlib import Path
-
+import httk.atomistic
 import httk.core
 import pytest
+from conftest import TESTS_DIR
 from httk.core.storage import content_id
 from test_db_bulk import _table_stats
 
 from httk.store import EntryIdScheme
 from httk.store.backend.sql import Backend, SqlStore
 
-pytest.importorskip("httk.atomistic")
-
 pytestmark = pytest.mark.xdist_group("bulk-heavy")
 
-COD = Path(__file__).parent / "fixtures" / "cod" / "1000008.cif"
+COD = TESTS_DIR / "fixtures" / "cod" / "1000008.cif"
 
 
 def _views() -> list[object]:

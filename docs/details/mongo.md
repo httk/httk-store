@@ -440,8 +440,8 @@ seeded randomized fsck graph rounds. Run both tiers with the Mongo URI:
 
 ```bash
 export HTTK_TEST_MONGODB_URI='mongodb://127.0.0.1:27127/?replicaSet=httk2rs'
-python -m pytest tests/ -q
-HTTK_TEST_PROFILE=extended python -m pytest tests/ -q -m ""
+python -m pytest tests/module -q
+HTTK_TEST_PROFILE=extended python -m pytest tests/module -q -m ""
 ```
 
 The extended knob is intentionally independent of the connection URI. It

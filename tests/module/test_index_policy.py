@@ -7,6 +7,7 @@ from typing import Any, Literal
 import pytest
 import sqlalchemy
 
+from httk import atomistic
 from httk.store import EntryIdScheme
 from httk.store.backend.sql import Backend, SqlStore
 from httk.store.backend.sql.layout import (
@@ -16,7 +17,6 @@ from httk.store.backend.sql.layout import (
     read_store_metadata,
 )
 
-atomistic = pytest.importorskip("httk.atomistic")
 pytest.importorskip("duckdb_engine")
 
 _RECORDS = {atomistic.StructureEntry: atomistic.UnitcellStructureRecord}

@@ -13,9 +13,9 @@ through the synchronous client against fake transports, touching no network.
 import json
 import logging
 from dataclasses import dataclass
-from pathlib import Path
 
 import pytest
+from conftest import TESTS_DIR
 
 from httk.store.optimade import (
     OptimadeDiscoveryError,
@@ -24,7 +24,7 @@ from httk.store.optimade import (
     OptimadeStore,
 )
 
-_FIXTURES = Path(__file__).parent / "data" / "optimade_info"
+_FIXTURES = TESTS_DIR / "data" / "optimade_info"
 _FIXTURE_NAME = "materials_project_info_structures.json"
 
 _HOST = "optimade.example.test"
@@ -167,7 +167,6 @@ def _materials_project_client() -> FakeClient:
 
 
 def test_materials_project_like_service_is_tolerated_and_recorded(caplog: pytest.LogCaptureFixture) -> None:
-    pytest.importorskip("httk.atomistic")
     from httk.atomistic import OptimadeStructure
 
     client = _materials_project_client()
@@ -237,7 +236,6 @@ def test_strict_mode_fails_on_missing_entry_info_type() -> None:
 
 
 def test_strict_mode_fails_on_http_continuation() -> None:
-    pytest.importorskip("httk.atomistic")
     from httk.atomistic import OptimadeStructure
 
     fixed = {
@@ -315,7 +313,6 @@ def _query_over(
 ) -> tuple[OptimadeStore, FakeClient, list[object]]:
     """Discover a valid ``structures`` endpoint at *base* and page once past *next_link*."""
 
-    pytest.importorskip("httk.atomistic")
     from httk.atomistic import OptimadeStructure
 
     fixed = {

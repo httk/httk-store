@@ -534,7 +534,3 @@ def test_upgrade_creates_edge_indexes_missing_from_an_older_store(tmp_path: Path
             upgrade=True,
         )
     assert indexes <= present()
-
-
-if __name__ == "__main__":  # pragma: no cover - manual smoke check
-    pytest.main([__file__, "-q"])

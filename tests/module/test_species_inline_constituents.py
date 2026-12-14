@@ -8,14 +8,12 @@ structure's ``species`` (one row shared by every structure with the same species
 from fractions import Fraction
 from typing import Any
 
-import pytest
+import httk.atomistic  # noqa: F401
 import sqlalchemy
 from httk.core.storage import content_id
 
 from httk.store import EntryIdScheme
 from httk.store.backend.sql import SqlStore
-
-pytest.importorskip("httk.atomistic")
 
 _HALF = Fraction(1, 2)
 _NA = [[0, 0, 0], [0, _HALF, _HALF], [_HALF, 0, _HALF], [_HALF, _HALF, 0]]

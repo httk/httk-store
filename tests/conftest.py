@@ -1,6 +1,6 @@
 """Session-wide setup shared by this repository's tests.
 
-``tests/test_examples.py`` runs each example script in a *subprocess* whose
+``tests/module/test_examples.py`` runs each example script in a *subprocess* whose
 working directory is a fresh temporary one, so an example that writes files
 cannot pollute the checkout. That interacts badly with one thing: Python
 resolves a **relative** ``PYTHONPATH`` entry against each process's own working
@@ -21,8 +21,13 @@ entries are already absolute.
 
 import os
 import uuid
+from pathlib import Path
 
 import pytest
+
+#: The ``tests/`` directory and the repository root, for tests that read repository files.
+TESTS_DIR = Path(__file__).resolve().parent
+REPO_ROOT = TESTS_DIR.parent
 
 
 def clickhouse_test_uri() -> str:

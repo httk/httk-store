@@ -135,7 +135,7 @@ extraPaths = ["src"]
 # workspace venv, where httk-core is installed editable; pyright falls back to
 # default resolution where that venv does not exist (e.g. CI, where the deps are
 # installed into the job env).
-venvPath = ".."
+venvPath = "../.."
 venv = ".venv"
 reportMissingImports = true
 

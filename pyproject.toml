@@ -131,12 +131,6 @@ skip-checking-raises = true
 pythonVersion = "3.12"
 include = ["src", "examples"]
 extraPaths = ["src"]
-# Resolve the httk-core runtime dependency (and jsonschema) against the shared
-# workspace venv, where httk-core is installed editable; pyright falls back to
-# default resolution where that venv does not exist (e.g. CI, where the deps are
-# installed into the job env).
-venvPath = "../.."
-venv = ".venv"
 reportMissingImports = true
 
 [tool.mypy]

@@ -303,7 +303,7 @@ def _hand_seal(
     bases = BASES if bases is None else bases
     ledger_uuid = uuid.uuid4().hex
     subject = {
-        "ledger_format_version": 1,
+        "ledger_format_version": 2,
         "ledger": ledger_uuid,
         "series": SERIES,
         "bases": bases,
@@ -311,8 +311,7 @@ def _hand_seal(
         "first_record": 1,
         "record_count": len(records),
     }
-    body = build_seal_body(LEDGER_KIND, subject, records)
-    body_sha256, signatures = sign_seal_body(body, [key])
+    body, body_sha256, signatures = _sign_segment(subject, records, [key])
     connection = sqlite3.connect(path, isolation_level=None)
     try:
         _initialize_schema(connection, SERIES, ledger_uuid)
@@ -365,15 +364,33 @@ def _resign(path: Path, key: SealKey) -> None:
                     (first_seq, first_seq + record_count),
                 ).fetchall()
             ]
-            body = build_seal_body(LEDGER_KIND, subject, records)
-            body["created_at"] = created_at
-            body_sha256, signatures = sign_seal_body(body, [key])
+            _body, body_sha256, signatures = _sign_segment(subject, records, [key], created_at=created_at)
             connection.execute(
                 "UPDATE segments SET body_sha256 = ?, signatures = ? WHERE segment = ?",
                 (body_sha256, json_bytes(signatures).decode("utf-8"), segment),
             )
     finally:
         connection.close()
+
+
+def _sign_segment(
+    subject: dict[str, object],
+    records: list[dict[str, object]],
+    keys: list[SealKey],
+    *,
+    created_at: str | None = None,
+) -> tuple[dict[str, object], str, list[dict[str, object]]]:
+    """Build and sign one segment body exactly as its subject's ledger format version is written."""
+
+    version = subject["ledger_format_version"]
+    if version == 1:
+        body = build_seal_body(LEDGER_KIND, subject, records)
+    else:
+        body = build_seal_body(LEDGER_KIND, subject, records, format_version=2, keys=keys)
+    if created_at is not None:
+        body["created_at"] = created_at
+    digest, signatures = sign_seal_body(body, keys, format_version=1 if version == 1 else 2)
+    return body, digest, signatures
 
 
 def _record_dict(row: tuple[object, ...]) -> dict[str, object]:
@@ -822,9 +839,7 @@ def test_segment_with_foreign_ledger_uuid_is_rejected(tmp_path: Path) -> None:
                 (first_seq, first_seq + record_count),
             ).fetchall()
         ]
-        body = build_seal_body(LEDGER_KIND, subject, records)
-        body["created_at"] = created_at
-        body_sha256, signatures = sign_seal_body(body, [key])  # a genuinely valid signature
+        _body, body_sha256, signatures = _sign_segment(subject, records, [key], created_at=created_at)  # valid
         connection.execute(
             "UPDATE segments SET subject = ?, body_sha256 = ?, signatures = ? WHERE segment = 2",
             (json_bytes(subject).decode("utf-8"), body_sha256, json_bytes(signatures).decode("utf-8")),

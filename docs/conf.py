@@ -174,6 +174,10 @@ nitpick_ignore = [
     # undocumented, so its annotation xref cannot resolve (same precedent as
     # _Context above).
     ("py:class", "_RemoteVariable"),
+    # SealKey is a type alias that httk-core documents as data; AutoAPI renders the
+    # IdLedger keys= annotation as a class reference, which intersphinx resolves
+    # only against classes.
+    ("py:class", "httk.core.project.sealing.SealKey"),
     # AutoAPI renders ResultSetLike.one as a bare method reference in the
     # protocol and implementing result-set summaries.  There is no module-level
     # ``one`` method for Sphinx to resolve; the qualified class members remain

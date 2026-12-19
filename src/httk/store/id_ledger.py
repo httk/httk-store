@@ -35,6 +35,31 @@ cover leaves a state indistinguishable from an older valid ledger (as with any
 whole-file rollback), so that class of loss is witnessed by git history alone.
 The recovery for a corrupted ledger is to restore it from git; the errors say so.
 
+Format versions are per segment: each segment's signed subject records its own
+``ledger_format_version``, and the reader verifies each segment by that version.
+This httk writes version 2 segments: a version 2 ``httk-seal`` body that binds
+its ``signers`` (any supported signature algorithm, such as the post-quantum
+hybrid ``mldsa87-ed448-shake256``), digested with SHAKE256 (64 bytes). The
+``segments.body_sha256`` column keeps its name and holds each segment's body
+digest of that segment's version, SHA-256 for version 1 and SHAKE256 for
+version 2, as the ``body_digests`` meta row of a version 2 container records.
+The signers of a version 2 segment are its signature entries' ``{role, key}``,
+which the signed body binds in order. Version 2 segments are appended to an
+existing version 1 container: the transaction of the first one bumps the
+container meta ``ledger_format_version`` to 2, so an older httk refuses the
+container by version instead of misreading it. The version 1 segments stay
+byte for byte as they were and are verified by the frozen version 1 path
+(Ed25519 only); a ledger is never rewritten or re-signed, so its history keeps
+its original signers.
+
+A version 2 signature this installation cannot check (an algorithm it does not
+know, or no backend for it) is *unverifiable*: the digest and partition checks
+still run, the segment and its recorded signers are logged as a WARNING, and the
+open raises only when *trusted_keys* demand a trusted signer. A project's
+``accepted_signature_algorithms`` policy does not apply here: the ledger has no
+project, so restrict trust by naming only keys of the accepted algorithms in
+*trusted_keys*.
+
 No record is ever edited or removed. An entry for a source that later disappears
 simply persists and keeps its number. A key is re-bound only by *supersession*:
 appending a fresh record that carries ``supersedes=<the id the key resolved to>``.
@@ -61,10 +86,12 @@ from typing import NamedTuple, Self, cast
 
 from httk.core._json import json_bytes
 from httk.core.entry_ids import ENTRY_ID_PATTERN, format_entry_id, is_url_safe_id, parse_entry_id
+from httk.core.project import sealing
 from httk.core.project.sealing import (
     INVALID,
     VALID_TRUSTED,
     SealError,
+    SealKey,
     build_seal_body,
     sign_seal_body,
     verify_signed_body,
@@ -85,8 +112,25 @@ LEDGER_KIND = "httk-idledger-segment"
 #: The sqlite container format the meta table records.
 LEDGER_FORMAT = "httk-idledger-sqlite"
 
-#: The ledger subject format the invariants below are written against.
-LEDGER_FORMAT_VERSION = 1
+#: The ledger format version this httk writes: every new segment's subject and,
+#: from the first such segment on, the container meta.
+LEDGER_FORMAT_VERSION = 2
+
+#: Every ledger format version this httk reads, for the container and its segments.
+LEDGER_FORMAT_VERSIONS = (1, 2)
+
+#: The ``httk-seal`` body version a segment of each ledger format version is signed as.
+_SEAL_VERSION = {1: 1, 2: 2}
+
+#: The meta row a version 2 container records the ``body_sha256`` column's digest per segment version in.
+_BODY_DIGESTS_META = "body_digests"
+_BODY_DIGESTS = json_bytes({"1": "sha256", "2": "shake256"}).decode("utf-8")
+
+#: Why a version 2 segment cannot be signed or verified with an httk-core lacking the version 2 seal API.
+_CORE_TOO_OLD = (
+    "httk-core is too old for this httk-store: id ledger version 2 segments need the version 2 seal API "
+    "(httk.core.project.sealing.seal_signers); upgrade httk-core"
+)
 
 
 class IdLedgerError(RuntimeError):
@@ -159,13 +203,16 @@ class IdLedger:
     :param series: The id series every minted id carries.
     :param ledger_uuid: This ledger's identity, stamped into every segment subject.
     :param keys: The signing keys used to sign the next segment on close, each a
-        ``(role, seed)`` pair.
+        ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or a
+        ``httk.core.crypto.PrivateKey`` of any supported algorithm.
     :param records: The ordered ledger records, each a ``{key, ...}`` mapping.
     :param live: The newest record per key, the key's live binding.
     :param persisted: How many records are already stored on disk.
     :param segments: How many segments are already stored on disk.
     :param read_only: Whether this ledger was opened read-only: mutators raise
         and :meth:`close` is a no-op that never writes and takes no lock.
+    :param container_version: The container meta's ``ledger_format_version``;
+        the next segment written raises it to ``LEDGER_FORMAT_VERSION``.
     """
 
     def __init__(
@@ -175,12 +222,13 @@ class IdLedger:
         bases: dict[str, str],
         series: str,
         ledger_uuid: str,
-        keys: Sequence[tuple[str, bytes]],
+        keys: Sequence[SealKey],
         records: list[dict[str, str]],
         live: dict[str, dict[str, str]],
         persisted: int,
         segments: int,
         read_only: bool = False,
+        container_version: int = LEDGER_FORMAT_VERSION,
     ) -> None:
         self._path = path
         self._lock_path = path.with_name(path.name + ".lock")
@@ -193,6 +241,7 @@ class IdLedger:
         self._persisted = persisted
         self._segments = segments
         self._read_only = read_only
+        self._container_version = container_version
         self._dirty = False
         self._closed = False
 
@@ -205,7 +254,7 @@ class IdLedger:
         *,
         bases: Mapping[str, str],
         series: str,
-        keys: Sequence[tuple[str, bytes]],
+        keys: Sequence[SealKey],
     ) -> "IdLedger":
         """Create and sign a fresh, empty ledger, then hold it open and locked.
 
@@ -217,9 +266,11 @@ class IdLedger:
         :param bases: The explicit per-family id bases, e.g.
             ``{"structures": "anyt.am.structure"}``.
         :param series: The id series token every minted id carries.
-        :param keys: The signing keys, each a ``(role, seed)`` pair.
+        :param keys: The signing keys, each a ``(role, key)`` pair whose key is a
+            raw 32-byte Ed25519 seed or a ``httk.core.crypto.PrivateKey``.
         :return: The open, locked ledger.
-        :raises IdLedgerError: If the ledger already exists or the lock is held.
+        :raises IdLedgerError: If the ledger already exists, the lock is held, or
+            the installed httk-core is too old to sign a version 2 segment.
         :raises ValueError: If a base or the series is malformed.
         """
 
@@ -265,7 +316,7 @@ class IdLedger:
         cls,
         path: str | os.PathLike[str],
         *,
-        keys: Sequence[tuple[str, bytes]] = (),
+        keys: Sequence[SealKey] = (),
         trusted_keys: Sequence[str] = (),
         verify: bool = True,
         bases: Mapping[str, str] | None = None,
@@ -274,10 +325,14 @@ class IdLedger:
     ) -> "IdLedger":
         """Open an existing ledger, verifying its signatures and invariants.
 
-        With *verify*, every segment's signature is checked: an INVALID signature
-        (content that no longer matches its own segment) always raises, while a
-        valid one is treated as an audit record — *trusted_keys* demand a trusted
-        signer on every segment, and without them the valid signers are logged.
+        With *verify*, every segment's signature is checked by that segment's own
+        format version: an INVALID signature (content that no longer matches its
+        own segment) always raises, while a valid one is treated as an audit
+        record — *trusted_keys* demand a trusted signer on every segment, and
+        without them the valid signers are logged. A version 2 signature this
+        installation cannot check (unknown algorithm, missing backend) is logged
+        as a WARNING naming its recorded signers, and raises only with
+        *trusted_keys*.
         The structure and every entry invariant are validated regardless (segment
         ranges must partition the records exactly, bases must grow monotonically,
         ids must conform, supersession must be sound), because a signature
@@ -304,8 +359,10 @@ class IdLedger:
         signing key.
 
         :param path: The ledger database to open.
-        :param keys: The signing keys used to sign the next segment on close.
-        :param trusted_keys: Trust anchors as ``ed25519:`` keys or ``sha256:``
+        :param keys: The signing keys used to sign the next segment on close,
+            each a ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or
+            a ``httk.core.crypto.PrivateKey``.
+        :param trusted_keys: Trust anchors as ``<algorithm>:`` keys or ``sha256:``
             fingerprints; when given, every segment's signer must be one of them.
         :param verify: Whether to verify the segment signatures.
         :param bases: The per-family bases the caller expects, asserted when given.
@@ -314,9 +371,12 @@ class IdLedger:
             mutation, for a concurrent-safe read path.
         :return: The open ledger, locked unless *read_only*.
         :raises IdLedgerError: If the ledger is missing, the lock is held (and
-            *read_only* is false), verification fails, an invariant is violated,
-            the expected bases/series disagree, or *read_only* is true and the
-            expected bases would require growing the stored map.
+            *read_only* is false), its container or a segment has a format version
+            this httk does not read, verification fails (or a signature cannot be
+            checked here while *trusted_keys* are given), an invariant is violated,
+            the expected bases/series disagree, *read_only* is true and the
+            expected bases would require growing the stored map, or the installed
+            httk-core is too old to verify a version 2 segment.
         """
 
         location = Path(path)
@@ -328,7 +388,7 @@ class IdLedger:
             # under the lock, before any connection is opened.
             if not location.exists():
                 raise IdLedgerError(f"id ledger does not exist: {location}. Restore it from git.")
-            stored_bases, stored_series, stored_uuid, records, live, segments = _read_and_validate(
+            stored_bases, stored_series, stored_uuid, records, live, segments, version = _read_and_validate(
                 location, verify=verify, trusted_keys=trusted_keys
             )
             if series is not None and series != stored_series:
@@ -354,6 +414,7 @@ class IdLedger:
                 persisted=len(records),
                 segments=segments,
                 read_only=read_only,
+                container_version=version,
             )
             # An added family is stamped into the next segment's subject at close; a
             # build that assigns nothing but extends the base map still writes.
@@ -517,7 +578,9 @@ class IdLedger:
         A ledger untouched since it was opened is left byte-identical: no
         connection is opened and nothing is written, so an idempotent rebuild
         produces no git churn. A dirty close with no signing key available raises
-        from the sealing layer before anything is written; a failed close leaves
+        from the sealing layer, and one whose httk-core is too old to sign a
+        version 2 segment raises :class:`IdLedgerError`, both before anything is
+        written; a failed close leaves
         the ledger unclosed and its lock held, so a retried close reattempts the
         write instead of silently skipping it (the manual remedy for an abandoned
         session is to delete the lock).
@@ -622,17 +685,21 @@ class IdLedger:
         return highest
 
     def _write(self) -> None:
-        """Append and sign one segment covering records not yet persisted.
+        """Append and sign one version 2 segment covering records not yet persisted.
 
         The segment's signed subject carries the full current base map, so a
         base-extension-only close still writes an empty segment stamping the grown
         scheme. On the first write (creation) the schema and meta rows are laid
-        down before segment 1. The signing key is required before any connection
-        is opened, so a keyless dirty close leaves the file untouched.
+        down before segment 1. Appending to a version 1 container raises its meta
+        version, and records its ``body_digests``, in the same transaction as the
+        segment. The signing key and the httk-core version 2 seal API are required
+        before any connection is opened, so such a dirty close leaves the file
+        untouched.
         """
 
         if not self._keys:
             raise SealError("no signing key is available to sign the id ledger segment")
+        _require_v2_sealing()
         new_records = self._records[self._persisted :]
         first_seq = self._persisted + 1
         segment = self._segments + 1
@@ -646,13 +713,22 @@ class IdLedger:
             "record_count": len(new_records),
         }
         signed_records = cast("list[dict[str, object]]", [dict(record) for record in new_records])
-        body = build_seal_body(LEDGER_KIND, subject, signed_records)
-        body_sha256, signatures = sign_seal_body(body, self._keys)
+        seal_version = _SEAL_VERSION[LEDGER_FORMAT_VERSION]
+        body = build_seal_body(LEDGER_KIND, subject, signed_records, format_version=seal_version, keys=self._keys)
+        body_digest, signatures = sign_seal_body(body, self._keys, format_version=seal_version)
         connection = sqlite3.connect(self._path, isolation_level=None)
         try:
             if self._segments == 0:
                 _initialize_schema(connection, self._series, self._ledger_uuid)
+                self._container_version = LEDGER_FORMAT_VERSION
             connection.execute("BEGIN IMMEDIATE")
+            if self._container_version != LEDGER_FORMAT_VERSION:
+                # The first newer segment bumps the container in its own transaction, so an
+                # older httk refuses the container by version instead of misreading it.
+                connection.execute(
+                    "UPDATE meta SET value = ? WHERE key = 'ledger_format_version'", (str(LEDGER_FORMAT_VERSION),)
+                )
+                connection.execute("INSERT INTO meta(key, value) VALUES (?, ?)", (_BODY_DIGESTS_META, _BODY_DIGESTS))
             for offset, record in enumerate(new_records):
                 connection.execute(
                     "INSERT INTO records(seq, key, family, id, alias_of, supersedes) VALUES (?, ?, ?, ?, ?, ?)",
@@ -675,7 +751,7 @@ class IdLedger:
                     len(new_records),
                     str(body["created_at"]),
                     json_bytes(body["subject"]).decode("utf-8"),
-                    body_sha256,
+                    body_digest,
                     json_bytes(signatures).decode("utf-8"),
                 ),
             )
@@ -686,6 +762,7 @@ class IdLedger:
             # lock held forever), so it lives inside the try, right after COMMIT.
             self._persisted += len(new_records)
             self._segments = segment
+            self._container_version = LEDGER_FORMAT_VERSION
             self._dirty = False
         finally:
             connection.close()
@@ -718,7 +795,7 @@ CREATE TABLE segments (
 
 
 def _initialize_schema(connection: sqlite3.Connection, series: str, ledger_uuid: str) -> None:
-    """Lay down the ledger schema and its meta rows on a fresh database."""
+    """Lay down the ledger schema and its meta rows, at the newest version, on a fresh database."""
 
     connection.executescript(_SCHEMA)
     connection.executemany(
@@ -726,10 +803,37 @@ def _initialize_schema(connection: sqlite3.Connection, series: str, ledger_uuid:
         [
             ("format", LEDGER_FORMAT),
             ("ledger_format_version", str(LEDGER_FORMAT_VERSION)),
+            (_BODY_DIGESTS_META, _BODY_DIGESTS),
             ("ledger", ledger_uuid),
             ("series", series),
         ],
     )
+
+
+def _require_v2_sealing() -> None:
+    """Refuse to sign or verify a version 2 segment with an httk-core lacking the version 2 seal API.
+
+    :raises IdLedgerError: If the installed httk-core predates the version 2 seal API.
+    """
+
+    if not hasattr(sealing, "seal_signers"):
+        raise IdLedgerError(_CORE_TOO_OLD)
+
+
+def _unsupported_version(location: str, format_name: str, version: object) -> IdLedgerError:
+    """Return the standard refusal of a container or segment version this httk does not read.
+
+    :param location: The ledger path, or the ledger path and segment, for the message.
+    :param format_name: The format whose version is refused.
+    :param version: The recorded version, whatever its type.
+    :return: The error to raise.
+    """
+
+    try:
+        from httk.core.format_messages import unsupported_version_message
+    except ImportError:  # an httk-core predating the shared messages
+        return IdLedgerError(f"{location} is an {format_name} version {version!r} document; {_CORE_TOO_OLD}")
+    return IdLedgerError(unsupported_version_message(location, format_name, version, LEDGER_FORMAT_VERSIONS))
 
 
 # -- validation helpers ------------------------------------------------------
@@ -856,18 +960,19 @@ def _utc_now() -> str:
 
 def _read_and_validate(
     location: Path, *, verify: bool, trusted_keys: Sequence[str]
-) -> tuple[dict[str, str], str, str, list[dict[str, str]], dict[str, dict[str, str]], int]:
+) -> tuple[dict[str, str], str, str, list[dict[str, str]], dict[str, dict[str, str]], int, int]:
     """Read a ledger database and validate its structure and every entry invariant.
 
     :param location: The ledger database to read.
     :param verify: Whether to verify each segment's signature.
     :param trusted_keys: Trust anchors; when given, every segment must be trusted.
     :return: The bases, series, ledger uuid, ordered records, live binding per key,
-        and the number of segments.
-    :raises IdLedgerError: If the file is not an httk-idledger container, the meta,
-        segment partition, base chain, or any record is malformed, an id does not
-        parse under its declared base and series, a supersession chain is forged,
-        or a signature does not verify (or is untrusted when trust is required).
+        the number of segments, and the container format version.
+    :raises IdLedgerError: If the file is not an httk-idledger container, a version
+        is unsupported, the meta, segment partition, base chain, or any record is
+        malformed, an id does not parse under its declared base and series, a
+        supersession chain is forged, or a signature does not verify (or is
+        untrusted, or cannot be checked here, when trust is required).
     """
 
     try:
@@ -889,13 +994,13 @@ def _read_and_validate(
             f"id ledger is not a readable sqlite database: {location} ({exc}). Restore it from git."
         ) from exc
 
-    series, ledger_uuid = _validate_meta(meta, location)
+    series, ledger_uuid, version = _validate_meta(meta, location)
     bases = _validate_segments(
-        segment_rows, record_rows, series, ledger_uuid, location, verify=verify, trusted_keys=trusted_keys
+        segment_rows, record_rows, series, ledger_uuid, version, location, verify=verify, trusted_keys=trusted_keys
     )
     records = [_row_to_record(row) for row in record_rows]
     validated_records, live = _validate_entries(records, bases, series, location)
-    return bases, series, ledger_uuid, validated_records, live, len(segment_rows)
+    return bases, series, ledger_uuid, validated_records, live, len(segment_rows), version
 
 
 def _require_ledger_tables(connection: sqlite3.Connection, location: Path) -> None:
@@ -923,20 +1028,31 @@ def _read_meta(connection: sqlite3.Connection) -> dict[str, str]:
     return {str(key): str(value) for key, value in connection.execute("SELECT key, value FROM meta").fetchall()}
 
 
-def _validate_meta(meta: Mapping[str, str], location: Path) -> tuple[str, str]:
-    """Validate the container meta and return the stored id series and uuid.
+def _validate_meta(meta: Mapping[str, str], location: Path) -> tuple[str, str, int]:
+    """Validate the container meta and return the stored id series, uuid, and format version.
+
+    A version 2 container must record the ``body_digests`` this httk writes; a
+    version 1 container, written before them, must not.
 
     :param meta: The meta table rows.
     :param location: The ledger path, for error messages.
-    :return: The stored id series and ledger uuid.
-    :raises IdLedgerError: If the format, version, series, or uuid is missing or unsupported.
+    :return: The stored id series, ledger uuid, and container format version.
+    :raises IdLedgerError: If the format, version, digests, series, or uuid is
+        missing or unsupported.
     """
 
     if meta.get("format") != LEDGER_FORMAT:
         raise IdLedgerError(f"{location} is not an {LEDGER_FORMAT} container (format {meta.get('format')!r})")
-    if meta.get("ledger_format_version") != str(LEDGER_FORMAT_VERSION):
+    raw_version = meta.get("ledger_format_version")
+    version = next((known for known in LEDGER_FORMAT_VERSIONS if raw_version == str(known)), None)
+    if version is None:
+        shown: object = int(raw_version) if raw_version is not None and raw_version.isdecimal() else raw_version
+        raise _unsupported_version(str(location), LEDGER_FORMAT, shown)
+    digests = meta.get(_BODY_DIGESTS_META)
+    if digests != (_BODY_DIGESTS if version >= 2 else None):
         raise IdLedgerError(
-            f"id ledger {location} has unsupported format version {meta.get('ledger_format_version')!r}"
+            f"id ledger {location} is a version {version} container with body digests {digests!r}; "
+            "the meta was edited. Restore it from git."
         )
     series = meta.get("series")
     if not isinstance(series, str) or not series:
@@ -944,7 +1060,7 @@ def _validate_meta(meta: Mapping[str, str], location: Path) -> tuple[str, str]:
     ledger_uuid = meta.get("ledger")
     if not isinstance(ledger_uuid, str) or not ledger_uuid:
         raise IdLedgerError(f"id ledger {location} has a malformed meta ledger uuid")
-    return series, ledger_uuid
+    return series, ledger_uuid, version
 
 
 def _validate_segments(
@@ -952,6 +1068,7 @@ def _validate_segments(
     record_rows: Sequence[tuple[object, ...]],
     series: str,
     ledger_uuid: str,
+    container_version: int,
     location: Path,
     *,
     verify: bool,
@@ -961,16 +1078,20 @@ def _validate_segments(
 
     Segments must be numbered 1..M and their ranges must partition the records
     1..N in order (empty segments allowed); every segment subject must match its
-    row and carry the meta series and format version; bases must grow
-    monotonically (a later segment never removes, renames, or re-bases a family);
-    and the last segment's bases are the live base map. With *verify*, each
-    segment's signed body is rebuilt and checked, an INVALID verdict raising and,
-    when *trusted_keys* is given, every segment being required to be trusted.
+    row and carry the meta series and a supported format version; segment
+    versions never decrease, never exceed the container's, and a version 2
+    container holds at least one version 2 segment (the one whose append bumped
+    it); bases must grow monotonically (a later segment never removes, renames,
+    or re-bases a family); and the last segment's bases are the live base map.
+    With *verify*, each segment's signed body is rebuilt and checked by its own
+    version, an INVALID verdict raising and, when *trusted_keys* is given, every
+    segment being required to be trusted.
 
     :param segment_rows: The segment table rows, ordered by segment.
     :param record_rows: The record table rows, ordered by seq.
     :param series: The stored id series.
     :param ledger_uuid: The stored ledger uuid every segment subject must carry.
+    :param container_version: The container meta's format version.
     :param location: The ledger path, for error messages.
     :param verify: Whether to verify each segment's signature.
     :param trusted_keys: Trust anchors; when given, every segment must be trusted.
@@ -981,6 +1102,7 @@ def _validate_segments(
     if not segment_rows:
         raise IdLedgerError(f"id ledger {location} has no segments. Restore it from git.")
     prev_bases: dict[str, str] | None = None
+    prev_version = 1
     expected_next = 1
     signers: list[str] = []
     for index, row in enumerate(segment_rows, start=1):
@@ -998,6 +1120,14 @@ def _validate_segments(
                 f"{expected_next}; segments must partition the records. Restore it from git."
             )
         subject = _parse_segment_subject(subject_json, segment, first_seq, record_count, series, ledger_uuid, location)
+        version = cast("int", subject["ledger_format_version"])
+        if version < prev_version or version > container_version:
+            raise IdLedgerError(
+                f"id ledger {location} segment {segment} is version {version} after a version {prev_version} "
+                f"segment in a version {container_version} container; segment versions never decrease and never "
+                "exceed the container's. Restore it from git."
+            )
+        prev_version = version
         seg_bases = _segment_bases(subject, segment, location)
         if prev_bases is not None:
             for family, base in prev_bases.items():
@@ -1016,10 +1146,24 @@ def _validate_segments(
             segment_records = [_row_to_record(record_rows[first_seq - 1 + offset]) for offset in range(record_count)]
             signers.extend(
                 _verify_segment(
-                    subject, created_at, segment_records, body_sha256, signatures_json, segment, location, trusted_keys
+                    subject,
+                    created_at,
+                    segment_records,
+                    body_sha256,
+                    signatures_json,
+                    segment,
+                    location,
+                    trusted_keys,
+                    version=version,
                 )
             )
         expected_next += record_count
+
+    if prev_version != container_version:
+        raise IdLedgerError(
+            f"id ledger {location} is a version {container_version} container without a version "
+            f"{container_version} segment; its newest segments were removed or its meta was edited. Restore it from git."
+        )
 
     record_seqs = [row[0] for row in record_rows]
     if record_seqs != list(range(1, expected_next)):
@@ -1061,11 +1205,9 @@ def _parse_segment_subject(
         ) from exc
     if not isinstance(subject, dict):
         raise IdLedgerError(f"id ledger {location} segment {segment} subject is not an object. Restore it from git.")
-    if subject.get("ledger_format_version") != LEDGER_FORMAT_VERSION:
-        raise IdLedgerError(
-            f"id ledger {location} segment {segment} has unsupported format version "
-            f"{subject.get('ledger_format_version')!r}"
-        )
+    version = subject.get("ledger_format_version")
+    if type(version) is not int or version not in LEDGER_FORMAT_VERSIONS:
+        raise _unsupported_version(f"{location} segment {segment}", LEDGER_KIND, version)
     if subject.get("ledger") != ledger_uuid:
         raise IdLedgerError(
             f"id ledger {location} segment {segment} subject is stamped for a different ledger "
@@ -1117,27 +1259,37 @@ def _verify_segment(
     subject: Mapping[str, object],
     created_at: object,
     segment_records: Sequence[dict[str, str]],
-    body_sha256: object,
+    body_digest: object,
     signatures_json: object,
     segment: int,
     location: Path,
     trusted_keys: Sequence[str],
+    *,
+    version: int,
 ) -> tuple[str, ...]:
-    """Rebuild one segment's signed body and verify its signature.
+    """Rebuild one segment's signed body and verify its signature by the segment's version.
+
+    A version 1 segment goes through the frozen version 1 seal path (Ed25519
+    only). A version 2 segment's body binds its signers, rebuilt from its
+    signature entries' ``{role, key}``; a signature this installation cannot
+    check is logged as a WARNING naming the recorded signers, and raises only
+    when *trusted_keys* are given.
 
     :param subject: The parsed segment subject.
     :param created_at: The segment's recorded ``created_at`` stamp.
     :param segment_records: The reconstructed records the segment covers.
-    :param body_sha256: The segment's recorded body digest.
+    :param body_digest: The segment's recorded body digest (SHA-256 for version 1, SHAKE256 for version 2).
     :param signatures_json: The segment's recorded signatures, as JSON text.
     :param segment: The segment number, for error messages.
     :param location: The ledger path, for error messages.
     :param trusted_keys: Trust anchors; when given, the segment must be trusted.
+    :param version: The segment's ledger format version.
     :return: The verifying signers' fingerprints.
-    :raises IdLedgerError: If the signature is INVALID or untrusted when required.
+    :raises IdLedgerError: If the signature is INVALID, or untrusted or uncheckable
+        when trust is required, or httk-core is too old for a version 2 segment.
     """
 
-    if not isinstance(signatures_json, str) or not isinstance(body_sha256, str):
+    if not isinstance(signatures_json, str) or not isinstance(body_digest, str):
         raise IdLedgerError(
             f"id ledger {location} segment {segment} has malformed signature data. Restore it from git."
         )
@@ -1151,20 +1303,93 @@ def _verify_segment(
         raise IdLedgerError(
             f"id ledger {location} segment {segment} has malformed signature data. Restore it from git."
         )
-    body = build_seal_body(LEDGER_KIND, subject, cast("list[dict[str, object]]", [dict(r) for r in segment_records]))
-    body["created_at"] = str(created_at)
-    verification = verify_signed_body(json_bytes(body), body_sha256, signatures, trusted_keys=tuple(trusted_keys))
+    records = cast("list[dict[str, object]]", [dict(r) for r in segment_records])
+    entries = cast("list[object]", signatures)
+    seal_version = _SEAL_VERSION[version]
+    unverifiable: str | None = None
+    if seal_version == 1:
+        # Frozen: exactly the version 1 body and verification every version 1 writer used.
+        body = build_seal_body(LEDGER_KIND, subject, records)
+        body["created_at"] = str(created_at)
+        verification = verify_signed_body(json_bytes(body), body_digest, signatures, trusted_keys=tuple(trusted_keys))
+    else:
+        _require_v2_sealing()
+        body = build_seal_body(LEDGER_KIND, subject, records, format_version=seal_version)
+        body["created_at"] = str(created_at)
+        body["signers"] = _bound_signers(entries, segment, location)
+        verification = verify_signed_body(
+            json_bytes(body), body_digest, signatures, trusted_keys=tuple(trusted_keys), format_version=seal_version
+        )
+        unverifiable = sealing.UNVERIFIABLE
     if verification.verdict == INVALID:
         raise IdLedgerError(
             f"id ledger segment {segment} signature does not verify ({verification.reason}): {location}. "
             "The ledger may be corrupted or tampered; restore it from git."
         )
+    if verification.verdict == unverifiable:
+        _LOGGER.warning(
+            "id ledger %s segment %d is signed by %s, which this installation cannot check: %s",
+            location,
+            segment,
+            _recorded_signers(entries),
+            verification.reason,
+            extra={"context": "store"},
+        )
+        if trusted_keys:
+            raise IdLedgerError(
+                f"id ledger segment {segment} signature cannot be checked here ({verification.reason}): "
+                f"{location}. A trusted signer was demanded; verify the ledger where every signature algorithm "
+                "it uses is available."
+            )
+        return verification.signers
     if trusted_keys and verification.verdict != VALID_TRUSTED:
         raise IdLedgerError(
             f"id ledger segment {segment} is signed by an untrusted key ({verification.reason}): {location}. "
             "Pin the correct signer, or restore the ledger from git."
         )
     return verification.signers
+
+
+def _bound_signers(signatures: Sequence[object], segment: int, location: Path) -> list[dict[str, object]]:
+    """Return the ``signers`` a version 2 segment body binds: its signature entries' ``{role, key}``, in order.
+
+    Rebuilding them from the signature list keeps the binding: the body digest
+    covers them and every signature signs that digest, so adding, removing, or
+    reordering a signature changes the digest the remaining signatures signed.
+
+    :param signatures: The segment's recorded signature entries.
+    :param segment: The segment number, for error messages.
+    :param location: The ledger path, for error messages.
+    :return: The bound signers.
+    :raises IdLedgerError: If a signature entry has no string role and key.
+    """
+
+    signers: list[dict[str, object]] = []
+    for entry in signatures:
+        role = entry.get("role") if isinstance(entry, dict) else None
+        key = entry.get("key") if isinstance(entry, dict) else None
+        if not isinstance(role, str) or not isinstance(key, str):
+            raise IdLedgerError(
+                f"id ledger {location} segment {segment} has malformed signature data. Restore it from git."
+            )
+        signers.append({"role": role, "key": key})
+    return signers
+
+
+def _recorded_signers(signatures: Sequence[object]) -> str:
+    """Name a segment's recorded signers, as written and unverified, for a log message.
+
+    :param signatures: The segment's recorded signature entries.
+    :return: Each signer's recorded fingerprint and key algorithm, comma-separated.
+    """
+
+    names: list[str] = []
+    for entry in signatures:
+        mapping = cast("dict[str, object]", entry) if isinstance(entry, dict) else {}
+        key, fingerprint = mapping.get("key"), mapping.get("fingerprint")
+        algorithm = key.partition(":")[0] if isinstance(key, str) else "?"
+        names.append(f"{fingerprint if isinstance(fingerprint, str) else '?'} ({algorithm})")
+    return ", ".join(names) or "no recorded signer"
 
 
 def _row_to_record(row: tuple[object, ...]) -> dict[str, str]:

@@ -60,6 +60,21 @@ open raises only when *trusted_keys* demand a trusted signer. A project's
 project, so restrict trust by naming only keys of the accepted algorithms in
 *trusted_keys*.
 
+Who signs the next segment is chosen explicitly, never implied: ``signers=``
+names key refs (``identity``, ``identity:SELECTOR``, ``project``, or a seed
+file path), resolved once at open by
+``httk.core.project.sealing.resolve_signing_keys`` — every named ref must
+resolve, or the open is refused — while ``keys=`` passes already-resolved
+keys, and without either a ledger opens keyless (readable, but a dirty close
+cannot sign). Keys resolved from ``signers=`` are checked again, by
+``httk.core.project.sealing.check_signing_keys``, immediately before each new
+segment is signed, so a project rekey or revocation since the open refuses
+the close; keys passed with ``keys=`` are the caller's to check.
+:attr:`IdLedger.signer_fingerprints` names the keys that will sign. The choice affects new segments only: each existing segment keeps the
+signers it was written with, so after an identity is rekeyed the log still
+names the old key for the old segments, and the fresh key signs from the next
+append on.
+
 No record is ever edited or removed. An entry for a source that later disappears
 simply persists and keeps its number. A key is re-bound only by *supersession*:
 appending a fresh record that carries ``supersedes=<the id the key resolved to>``.
@@ -100,6 +115,7 @@ from httk.core.project.sealing import (
 __all__ = [
     "IdLedger",
     "IdLedgerError",
+    "IdLedgerSignerError",
     "LedgerBinding",
     "check_ledger_key",
 ]
@@ -132,6 +148,12 @@ _CORE_TOO_OLD = (
     "(httk.core.project.sealing.seal_signers); upgrade httk-core"
 )
 
+#: Why ``signers=`` cannot be resolved, or signer fingerprints named, with an httk-core lacking the key-ref resolver.
+_CORE_TOO_OLD_SIGNERS = (
+    "httk-core is too old for this httk-store: id ledger signers need the algorithm-agile key-ref resolver "
+    "(httk.core.project.sealing.resolve_signing_keys); upgrade httk-core"
+)
+
 
 class IdLedgerError(RuntimeError):
     """An id ledger cannot be opened, verified, locked, or extended.
@@ -140,6 +162,14 @@ class IdLedgerError(RuntimeError):
     invariant that does not verify — and the API-misuse cases — assigning an
     aliased key without superseding, or aliasing a key to an id absent from the
     ledger.
+    """
+
+
+class IdLedgerSignerError(IdLedgerError):
+    """A signer named by ``signers=`` does not resolve to a key that can sign here.
+
+    Raised before any lock is taken or file written, so a caller can add its own
+    remedy (such as configuring an operator identity) without parsing the message.
     """
 
 
@@ -213,6 +243,10 @@ class IdLedger:
         and :meth:`close` is a no-op that never writes and takes no lock.
     :param container_version: The container meta's ``ledger_format_version``;
         the next segment written raises it to ``LEDGER_FORMAT_VERSION``.
+    :param signer_root: The tree *keys* were resolved in from ``signers=``
+        refs: they are checked there again immediately before each new segment
+        is signed. ``None`` for keys passed already resolved (``keys=``), whose
+        checking is the caller's responsibility.
     """
 
     def __init__(
@@ -229,8 +263,10 @@ class IdLedger:
         segments: int,
         read_only: bool = False,
         container_version: int = LEDGER_FORMAT_VERSION,
+        signer_root: str | os.PathLike[str] | None = None,
     ) -> None:
         self._path = path
+        self._signer_root = signer_root
         self._lock_path = path.with_name(path.name + ".lock")
         self._bases = bases
         self._series = series
@@ -254,28 +290,48 @@ class IdLedger:
         *,
         bases: Mapping[str, str],
         series: str,
-        keys: Sequence[SealKey],
+        signers: Sequence[str] | None = None,
+        keys: Sequence[SealKey] | None = None,
+        project_root: str | os.PathLike[str] | None = None,
     ) -> "IdLedger":
         """Create and sign a fresh, empty ledger, then hold it open and locked.
 
         The fresh database carries segment 1: an empty segment (no records) whose
         signed subject stamps the initial bases, so the ledger is signed from
-        birth.
+        birth; creating one therefore needs exactly one of *signers* and *keys*.
+        *signers* are resolved before the lock is taken, so a refused ref leaves
+        neither a lock nor a ledger behind.
 
         :param path: Where to write the ledger database; it must not exist.
         :param bases: The explicit per-family id bases, e.g.
             ``{"structures": "anyt.am.structure"}``.
         :param series: The id series token every minted id carries.
-        :param keys: The signing keys, each a ``(role, key)`` pair whose key is a
-            raw 32-byte Ed25519 seed or a ``httk.core.crypto.PrivateKey``.
+        :param signers: Key refs naming who signs: ``identity`` (the default
+            identity's default key), ``identity:SELECTOR`` (``SHORT``,
+            ``SHORT#ALGORITHM`` or ``SHORT#sha256:HEX``), ``project`` (the signing
+            key of the project discovered from *project_root*), or the path of a
+            seed file. Every ref must resolve to a key that can sign here.
+        :param keys: Already-resolved signing keys instead of *signers*, each a
+            ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or a
+            ``httk.core.crypto.PrivateKey``.
+        :param project_root: Where the ``project`` ref discovers its project;
+            defaults to the directory holding the ledger. Only with *signers*.
         :return: The open, locked ledger.
-        :raises IdLedgerError: If the ledger already exists, the lock is held, or
-            the installed httk-core is too old to sign a version 2 segment.
+        :raises IdLedgerError: If the ledger already exists, the lock is held, a
+            signer ref does not resolve, or the installed httk-core is too old to
+            resolve *signers* or sign a version 2 segment.
+        :raises TypeError: If neither or both of *signers* and *keys* are given,
+            *signers* is a single string, or *project_root* is given without
+            *signers*.
         :raises ValueError: If a base or the series is malformed.
         """
 
         location = Path(path)
+        if signers is None and keys is None:
+            raise TypeError("IdLedger.create needs signers= (or keys=) to sign the ledger's first segment")
         checked = _validate_bases(bases, series)
+        resolved = _signing_keys(location, signers=signers, keys=keys, project_root=project_root)
+        signer_root = _signer_root(location, signers, project_root)
         _acquire_lock(location.with_name(location.name + ".lock"))
         try:
             # Re-check existence under the lock: checking before acquiring races a
@@ -288,11 +344,12 @@ class IdLedger:
                 bases=checked,
                 series=series,
                 ledger_uuid=uuid.uuid4().hex,
-                keys=keys,
+                keys=resolved,
                 records=[],
                 live={},
                 persisted=0,
                 segments=0,
+                signer_root=signer_root,
             )
             try:
                 ledger._write()  # writes the schema, meta, and the signed empty segment 1
@@ -316,7 +373,9 @@ class IdLedger:
         cls,
         path: str | os.PathLike[str],
         *,
-        keys: Sequence[SealKey] = (),
+        signers: Sequence[str] | None = None,
+        keys: Sequence[SealKey] | None = None,
+        project_root: str | os.PathLike[str] | None = None,
         trusted_keys: Sequence[str] = (),
         verify: bool = True,
         bases: Mapping[str, str] | None = None,
@@ -358,10 +417,23 @@ class IdLedger:
         raise, and :meth:`close` is a no-op that neither writes nor requires a
         signing key.
 
+        Who signs the next segment is explicit: *signers* are key refs resolved
+        once, before the lock is taken, and every one must resolve; *keys* are
+        already-resolved keys; with neither the ledger is keyless, which reads
+        and verifies as before but cannot sign a dirty close. Existing segments
+        keep the signers they were written with.
+
         :param path: The ledger database to open.
-        :param keys: The signing keys used to sign the next segment on close,
-            each a ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or
-            a ``httk.core.crypto.PrivateKey``.
+        :param signers: Key refs naming who signs the next segment on close:
+            ``identity`` (the default identity's default key),
+            ``identity:SELECTOR`` (``SHORT``, ``SHORT#ALGORITHM`` or
+            ``SHORT#sha256:HEX``), ``project`` (the signing key of the project
+            discovered from *project_root*), or the path of a seed file.
+        :param keys: Already-resolved signing keys instead of *signers*, each a
+            ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or a
+            ``httk.core.crypto.PrivateKey``.
+        :param project_root: Where the ``project`` ref discovers its project;
+            defaults to the directory holding the ledger. Only with *signers*.
         :param trusted_keys: Trust anchors as ``<algorithm>:`` keys or ``sha256:``
             fingerprints; when given, every segment's signer must be one of them.
         :param verify: Whether to verify the segment signatures.
@@ -375,12 +447,17 @@ class IdLedger:
             this httk does not read, verification fails (or a signature cannot be
             checked here while *trusted_keys* are given), an invariant is violated,
             the expected bases/series disagree, *read_only* is true and the
-            expected bases would require growing the stored map, or the installed
-            httk-core is too old to verify a version 2 segment.
+            expected bases would require growing the stored map, a signer ref
+            does not resolve, or the installed httk-core is too old to resolve
+            *signers* or verify a version 2 segment.
+        :raises TypeError: If both *signers* and *keys* are given, *signers* is
+            a single string, or *project_root* is given without *signers*.
         """
 
         location = Path(path)
         lock_path = location.with_name(location.name + ".lock")
+        resolved = _signing_keys(location, signers=signers, keys=keys, project_root=project_root)
+        signer_root = _signer_root(location, signers, project_root)
         if not read_only:
             _acquire_lock(lock_path)
         try:
@@ -408,13 +485,14 @@ class IdLedger:
                 bases=effective_bases,
                 series=stored_series,
                 ledger_uuid=stored_uuid,
-                keys=keys,
+                keys=resolved,
                 records=records,
                 live=live,
                 persisted=len(records),
                 segments=segments,
                 read_only=read_only,
                 container_version=version,
+                signer_root=signer_root,
             )
             # An added family is stamped into the next segment's subject at close; a
             # build that assigns nothing but extends the base map still writes.
@@ -570,6 +648,21 @@ class IdLedger:
             out[key] = LedgerBinding(id=resolved, family=family, is_alias=is_alias)
         return MappingProxyType(out)
 
+    @property
+    def signer_fingerprints(self) -> tuple[str, ...]:
+        """The ``sha256:`` fingerprints of the keys that sign new segments, in signing order.
+
+        Empty for a keyless ledger. These name who signs the *next* append, not
+        who signed the existing segments, which keep their original signers.
+        Naming keys needs an httk-core with the algorithm-agile key-ref resolver,
+        and :class:`IdLedgerError` is raised otherwise.
+        """
+
+        if not self._keys:
+            return ()
+        _require_signer_resolution()
+        return tuple(sealing.signing_key(key).public_key.fingerprint for _role, key in self._keys)
+
     # -- lifecycle -----------------------------------------------------------
 
     def close(self) -> None:
@@ -578,9 +671,11 @@ class IdLedger:
         A ledger untouched since it was opened is left byte-identical: no
         connection is opened and nothing is written, so an idempotent rebuild
         produces no git churn. A dirty close with no signing key available raises
-        from the sealing layer, and one whose httk-core is too old to sign a
-        version 2 segment raises :class:`IdLedgerError`, both before anything is
-        written; a failed close leaves
+        from the sealing layer, one whose httk-core is too old to sign a
+        version 2 segment raises :class:`IdLedgerError`, and one whose
+        ``signers=`` keys may no longer sign here (a project rekey or revocation
+        since the open) raises :class:`IdLedgerSignerError`, all before anything
+        is written; a failed close leaves
         the ledger unclosed and its lock held, so a retried close reattempts the
         write instead of silently skipping it (the manual remedy for an abandoned
         session is to delete the lock).
@@ -625,6 +720,32 @@ class IdLedger:
         self.close()
 
     # -- internals -----------------------------------------------------------
+
+    def _recheck_signers(self) -> None:
+        """Check the keys ``signers=`` resolved once more, immediately before they sign a new segment.
+
+        A project rekey or revocation, or a key imported into a second ring,
+        since the ledger was opened refuses here
+        (``httk.core.project.sealing.check_signing_keys``), before anything is
+        written. Keys passed already resolved (``keys=``) are not checked: that
+        is the caller's responsibility.
+
+        :raises IdLedgerSignerError: If a key may no longer sign here.
+        :raises IdLedgerError: If httk-core is too old to check signing keys.
+        """
+
+        if self._signer_root is None:
+            return
+        if not hasattr(sealing, "check_signing_keys"):
+            raise IdLedgerError(_CORE_TOO_OLD_SIGNERS)
+        try:
+            sealing.check_signing_keys(self._keys, project_root=self._signer_root)
+        except (SealError, ValueError) as exc:
+            raise IdLedgerSignerError(
+                f"id ledger {self._path}: a signer named by signers= may no longer sign here ({exc}); nothing was "
+                f"written: delete the lock {self._lock_path} and rerun, so that the signers resolve again (the "
+                "project ref to the project's current key)"
+            ) from exc
 
     def _require_open(self) -> None:
         """Guard against mutating a closed or read-only ledger."""
@@ -700,6 +821,7 @@ class IdLedger:
         if not self._keys:
             raise SealError("no signing key is available to sign the id ledger segment")
         _require_v2_sealing()
+        self._recheck_signers()
         new_records = self._records[self._persisted :]
         first_seq = self._persisted + 1
         segment = self._segments + 1
@@ -818,6 +940,97 @@ def _require_v2_sealing() -> None:
 
     if not hasattr(sealing, "seal_signers"):
         raise IdLedgerError(_CORE_TOO_OLD)
+
+
+def _require_signer_resolution() -> None:
+    """Refuse to resolve signer refs, or name signer keys, with an httk-core lacking the key-ref resolver.
+
+    :raises IdLedgerError: If the installed httk-core predates ``resolve_signing_keys``.
+    """
+
+    if not hasattr(sealing, "resolve_signing_keys") or not hasattr(sealing, "signing_key"):
+        raise IdLedgerError(_CORE_TOO_OLD_SIGNERS)
+
+
+def _signing_keys(
+    location: Path,
+    *,
+    signers: Sequence[str] | None,
+    keys: Sequence[SealKey] | None,
+    project_root: str | os.PathLike[str] | None,
+) -> tuple[SealKey, ...]:
+    """Return the keys that sign a ledger's new segments, from exactly one of *signers* and *keys*.
+
+    Each signer ref is resolved once, on its own, so a refusal names exactly the
+    refs that cannot sign; a partial resolution is refused rather than signing
+    with fewer keys than were named. With neither, the ledger is keyless, and
+    the httk-core capability is not consulted at all.
+
+    :param location: The ledger path, whose directory is the default project root.
+    :param signers: The key refs to resolve, or ``None``.
+    :param keys: Already-resolved signing keys, or ``None``.
+    :param project_root: Where the ``project`` ref discovers its project, or ``None`` for the ledger's directory.
+    :return: The signing keys, in the order named.
+    :raises TypeError: If both *signers* and *keys* are given, *signers* is a
+        single string, or *project_root* is given without *signers*.
+    :raises IdLedgerError: If *signers* is empty, a ref does not resolve to a
+        key that can sign here, or httk-core is too old to resolve refs.
+    """
+
+    if signers is not None and keys is not None:
+        raise TypeError("signers= and keys= are mutually exclusive; name the signers or pass resolved keys")
+    if signers is None:
+        if project_root is not None:
+            raise TypeError("project_root= only applies to signers=")
+        return () if keys is None else tuple(keys)
+    if isinstance(signers, str):
+        raise TypeError(f"signers= takes a sequence of key refs, not the single string {signers!r}")
+    refs = list(signers)
+    if not refs:
+        raise IdLedgerError("signers= names no key; omit it to open the id ledger keyless")
+    _require_signer_resolution()
+    root = location.parent if project_root is None else project_root
+    resolved: list[SealKey] = []
+    refused: list[str] = []
+    for ref in refs:
+        try:
+            resolved.extend(sealing.resolve_signing_keys([_anchored_ref(ref, root)], project_root=root).keys)
+        except (SealError, ValueError) as exc:  # ValueError: an identity key file failing its checks
+            refused.append(f"{ref!r} ({exc})")
+    if refused:
+        raise IdLedgerSignerError(
+            f"id ledger signers {refs} do not all resolve to a key that can sign here: {'; '.join(refused)}. "
+            "Every named signer must be available; fix or drop the refused refs."
+        )
+    return tuple(resolved)
+
+
+def _signer_root(
+    location: Path, signers: Sequence[str] | None, project_root: str | os.PathLike[str] | None
+) -> str | os.PathLike[str] | None:
+    """Return the tree the ``signers=`` refs resolved in, where they are checked again before each segment is
+    signed; ``None`` without *signers*."""
+
+    if signers is None:
+        return None
+    return location.parent if project_root is None else project_root
+
+
+def _anchored_ref(ref: str, root: str | os.PathLike[str]) -> str:
+    """Return a seed-file *ref* anchored at *root*, leaving role refs unchanged.
+
+    A relative seed path names a file beside the ledger (or below *project_root*),
+    never one in the process's working directory; ``~`` expands to the home directory.
+
+    :param ref: A signer ref: ``identity``, ``identity:SELECTOR``, ``project`` or a seed-file path.
+    :param root: The directory relative seed paths are taken from.
+    :return: The ref, with a relative seed path joined onto *root*.
+    """
+
+    if ref in ("identity", "project") or ref.startswith("identity:"):
+        return ref
+    path = Path(ref).expanduser()
+    return str(path if path.is_absolute() else Path(root) / path)
 
 
 def _unsupported_version(location: str, format_name: str, version: object) -> IdLedgerError:

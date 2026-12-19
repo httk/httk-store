@@ -107,6 +107,48 @@ note = search.variable(Note)
 current = [row.note for row in search.results(note=note)]  # one row per lineage
 ```
 
+### Stable ids across rebuilds: the id ledger
+
+A database rebuilt from the same sources keeps its ids when a build script
+takes them from an `httk.store.IdLedger`: a signed, append-only sqlite file,
+kept in git, that maps stable source keys to entry ids. Every append is
+signed as a new segment, so the signers are named explicitly:
+
+```python
+from httk.store import IdLedger
+
+bases = {"structures": "anyt.am.structure"}
+with IdLedger.create("ids.sqlite", bases=bases, series="a", signers=["identity"]) as ledger:
+    print(ledger.signer_fingerprints)  # who signs new segments
+with IdLedger.open("ids.sqlite", bases=bases, signers=["identity"]) as ledger:
+    entry_id = ledger.assign("cod:1000001", "structures")
+```
+
+`signers=` takes key refs: `identity` (the default identity's default key),
+`identity:SELECTOR` (`SHORT`, `SHORT#ALGORITHM` or `SHORT#sha256:HEX`; see
+the key rings and selectors of *httk-core*'s {external+httk-core:doc}`identity`
+guide),
+`project` (the key of the project found from `project_root=`, by default the
+ledger's directory), or a seed file path (a relative path is taken from that
+same root, never from the working directory). Each ref is resolved once when the
+ledger opens and every one must resolve: a ref that cannot sign refuses the
+open with `IdLedgerSignerError` (an `IdLedgerError`), before any lock is taken,
+rather than signing with fewer keys. The resolved keys are checked again
+immediately before each new segment is signed: a project rekey or revocation
+since the open (the `project` ref then names a retired key), or a key imported
+into a second ring, refuses that close with `IdLedgerSignerError`, before
+anything is written; reopen the ledger to resolve the refs again. `keys=`
+passes already-resolved keys instead and cannot be combined with `signers=`;
+checking those keys is the caller's responsibility.
+Without either, `open` is keyless: it reads and verifies as before, and a
+close that has something to write fails, keeping its lock for a retry.
+
+Signatures are an audit record. Opening logs the signers of every segment,
+and `trusted_keys=` demands that each one is pinned. Existing segments keep
+the signers they were written with, so after `httk identity rekey` the old
+segments still name the old key and the new key signs from the next append
+on. A trust pin over such a ledger lists both keys.
+
 ### Adding record kinds or families to an existing store
 
 Adding a new typed record kind to an existing family (for example a further

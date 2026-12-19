@@ -63,7 +63,7 @@ from .federated_store import (
     FederatedStoreError,
     FederatedTarget,
 )
-from .id_ledger import IdLedger, IdLedgerError, check_ledger_key
+from .id_ledger import IdLedger, IdLedgerError, IdLedgerSignerError, check_ledger_key
 from .query import (
     ContinuationToken,
     CountUnavailableError,
@@ -120,6 +120,7 @@ __all__ = [
     "FilterTranslationError",
     "IdLedger",
     "IdLedgerError",
+    "IdLedgerSignerError",
     "ListTable",  # pyright: ignore[reportUnsupportedDunderAll]  (provided lazily via __getattr__)
     "MongoStore",  # pyright: ignore[reportUnsupportedDunderAll]  (provided lazily via __getattr__)
     "MultipleResultsError",

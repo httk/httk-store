@@ -173,6 +173,50 @@ def test_duckdb_full_refused_when_another_process_takes_the_file(tmp_path: Path,
     store.close()
 
 
+def test_duckdb_full_rewrites_under_the_default_checkpoint_threshold(tmp_path: Path) -> None:
+    # The copy is one commit: under a large threshold (as bulk builds open stores with) DuckDB would keep it in memory,
+    # every index included, instead of checkpointing it into the new file; at COD scale that outgrew 73.6 GiB.
+    pytest.importorskip("duckdb_engine")
+    path = tmp_path / "x.duckdb"
+    store = DuckdbStore(path, entry_records={}, checkpoint_threshold="16GB")
+    sids = [store.save(_tiny(index)) for index in range(20)]
+    engine = store._database.engine
+    seen: list[str] = []
+    fail = False
+
+    def threshold(connection: sqlalchemy.Connection) -> str:
+        return str(connection.exec_driver_sql("SELECT current_setting('checkpoint_threshold')").scalar_one())
+
+    def at_copy(connection, cursor, statement, parameters, context, executemany) -> None:
+        if statement.startswith("COPY FROM DATABASE"):
+            seen.append(
+                connection.connection.driver_connection.execute(
+                    "SELECT current_setting('checkpoint_threshold')"
+                ).fetchone()[0]
+            )
+            if fail:
+                raise RuntimeError("copy interrupted")
+
+    with engine.connect() as connection:
+        configured = threshold(connection)
+    assert configured != "16.0 MiB"
+    sqlalchemy.event.listen(engine, "before_cursor_execute", at_copy)
+    assert store.reclaim_space("full") is not None
+    assert seen == ["16.0 MiB"]  # DuckDB's default, not the store's 16GB
+    with engine.connect() as connection:
+        assert threshold(connection) == configured  # the store's own again after the rewrite
+
+    fail = True
+    with pytest.raises(RuntimeError, match="copy interrupted"):
+        store.reclaim_space("full")
+    assert seen == ["16.0 MiB", "16.0 MiB"]
+    with engine.connect() as connection:
+        assert threshold(connection) == configured  # also after a rewrite that failed
+    assert sorted(os.listdir(tmp_path)) == ["x.duckdb"]
+    assert store.fetch(Tiny, sids[3], eager=True) == _tiny(3)
+    store.close()
+
+
 def test_duckdb_bulk_ingest_refusal(tmp_path: Path) -> None:
     pytest.importorskip("duckdb_engine")
     with (

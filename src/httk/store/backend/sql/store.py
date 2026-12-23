@@ -4308,6 +4308,10 @@ class SqlStore:
         untouched. The rewritten file keeps the original's permission bits, but
         not its ownership or ACLs. Using this store from another thread during the rewrite
         (for example a reader checking out a connection mid-swap) is unsupported.
+        The rewrite runs under DuckDB's default ``checkpoint_threshold`` whatever the
+        store was opened with: under a large one its single commit would be held in
+        memory, every index included, instead of being checkpointed into the new file.
+        The store reconnects with its own threshold afterwards.
 
         :param effort: ``"light"`` for cheap in-place maintenance, ``"full"`` to
             rewrite storage and shrink it.
@@ -4377,12 +4381,16 @@ class SqlStore:
             if str(connection.exec_driver_sql("SELECT current_setting('access_mode')").scalar()).lower() == "read_only":
                 raise RuntimeError("reclaim_space(effort='full') cannot rewrite a read-only DuckDB store")
             name = str(connection.exec_driver_sql("SELECT current_database()").scalar_one())
+        disposed = False
         try:
             for stale in (tmp, tmp + ".wal"):
                 if os.path.exists(stale):
                     os.remove(stale)
             with engine.connect() as connection:
                 connection.exec_driver_sql("DETACH DATABASE IF EXISTS httk_reclaim")
+                # Instance-wide, until the engine is disposed below: the copy is one commit, which a large
+                # threshold (as bulk builds use) keeps in memory with all its indexes instead of checkpointing.
+                connection.exec_driver_sql("RESET checkpoint_threshold")
                 try:
                     literal = tmp.replace("'", "''")
                     connection.exec_driver_sql(f"ATTACH '{literal}' AS httk_reclaim")
@@ -4397,6 +4405,7 @@ class SqlStore:
             # ponytail: a reader thread of this store connecting between the probe and os.replace
             # is unsupported (documented); fence reads with a lock if concurrent full reclaims matter.
             engine.dispose()
+            disposed = True
             try:
                 # Fails while a read-write instance lives in this process (ConnectionException) or
                 # another process holds the write lock (IOException). Held open until after the
@@ -4417,6 +4426,8 @@ class SqlStore:
             finally:
                 probe.close()
         except BaseException:
+            if not disposed:
+                engine.dispose()  # drops the instance with the reset threshold; the store reconnects with its own
             if os.path.exists(tmp):
                 os.remove(tmp)
             raise

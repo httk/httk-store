@@ -239,6 +239,10 @@ and spills to its temporary directory:
 store = DuckdbStore("build.duckdb", checkpoint_threshold="16GB", memory_limit="8GB")
 ```
 
+`reclaim_space("full")` still rewrites such a store under DuckDB's default
+threshold: its copy is a single commit, which a large threshold would keep in
+memory, every index included, instead of checkpointing it into the new file.
+
 **Very large values.** DuckDB reads and rewrites a column 2048 rows at a time
 and keeps all of that vector's values in memory at once, so a run of
 consecutive rows with multi-megabyte text can exhaust memory, and a checkpoint

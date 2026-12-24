@@ -1,0 +1,458 @@
+httk.store.id_ledger
+====================
+
+.. py:module:: httk.store.id_ledger
+
+.. autoapi-nested-parse::
+
+   A signed, append-only id ledger mapping stable source keys to entry ids.
+
+   The ledger is an *allocator*: it maps a stable, opaque **source key** to a
+   recommended entry id (``httk.core.entry_ids``) and hands the same id back for
+   that key forever, so a database rebuilt from the same sources keeps its ids and
+   content changes become revisions rather than fresh entries.
+
+   The on-disk container is a single stdlib-``sqlite3`` database file (not one of
+   httk-store's own store engines). Its ``meta`` table records the container format
+   and the id series; its ``records`` table holds the ordered ledger records, each a
+   ``{key, family, id}`` assignment or a ``{key, alias_of}`` alias, either optionally
+   carrying ``supersedes`` (see below), keyed by a 1-based append sequence; and its
+   ``segments`` table records, one row per append, the contiguous range of records
+   that append added together with the canonical seal-body signature over exactly
+   that segment (``httk.core.project.sealing``: ``kind="httk-idledger-segment"``,
+   its ``subject`` carrying the format version, this ledger's uuid, the id series,
+   the full per-family id bases at that point, and the segment's number and record
+   range). The uuid binds every segment to this ledger, so a segment cannot be
+   grafted from another ledger that happens to share a series and bases. Each close
+   that appends signs only the segment it added, so old segments are never rewritten.
+
+   Signatures attest to the bytes, never to their meaning, so :meth:`IdLedger.open`
+   validates the container's structure and every entry invariant itself. A segment
+   signature is an *audit record*, not a build gate: it is logged (naming the
+   signers) and inspected manually alongside git history, never demanded. The
+   integrity self-check is always on — an INVALID signature (content that no longer
+   matches its own segment: tamper, corruption, a hand-edit) always raises. Trust
+   enforcement is opt-in: with ``trusted_keys`` every segment's signer must be one
+   of them; without them a valid signature is accepted and the signers merely noted.
+   The segments partition the records exactly, so a middle-record deletion,
+   renumbering, or any record/segment range mismatch is caught in-file by the
+   partition check even without verification. What no in-file check can attest is
+   the *tip*: removing the newest segment(s) together with exactly the records they
+   cover leaves a state indistinguishable from an older valid ledger (as with any
+   whole-file rollback), so that class of loss is witnessed by git history alone.
+   The recovery for a corrupted ledger is to restore it from git; the errors say so.
+
+   Format versions are per segment: each segment's signed subject records its own
+   ``ledger_format_version``, and the reader verifies each segment by that version.
+   This httk writes version 2 segments: a version 2 ``httk-seal`` body that binds
+   its ``signers`` (any supported signature algorithm, such as the post-quantum
+   hybrid ``mldsa87-ed448-shake256``), digested with SHAKE256 (64 bytes). The
+   ``segments.body_sha256`` column keeps its name and holds each segment's body
+   digest of that segment's version, SHA-256 for version 1 and SHAKE256 for
+   version 2, as the ``body_digests`` meta row of a version 2 container records.
+   The signers of a version 2 segment are its signature entries' ``{role, key}``,
+   which the signed body binds in order. Version 2 segments are appended to an
+   existing version 1 container: the transaction of the first one bumps the
+   container meta ``ledger_format_version`` to 2, so an older httk refuses the
+   container by version instead of misreading it. The version 1 segments stay
+   byte for byte as they were and are verified by the frozen version 1 path
+   (Ed25519 only); a ledger is never rewritten or re-signed, so its history keeps
+   its original signers.
+
+   A version 2 signature this installation cannot check (an algorithm it does not
+   know, or no backend for it) is *unverifiable*: the digest and partition checks
+   still run, the segment and its recorded signers are logged as a WARNING, and the
+   open raises only when *trusted_keys* demand a trusted signer. A project's
+   ``accepted_signature_algorithms`` policy does not apply here: the ledger has no
+   project, so restrict trust by naming only keys of the accepted algorithms in
+   *trusted_keys*.
+
+   Who signs the next segment is chosen explicitly, never implied: ``signers=``
+   names key refs (``identity``, ``identity:SELECTOR``, ``project``, or a seed
+   file path), resolved once at open by
+   ``httk.core.project.sealing.resolve_signing_keys`` — every named ref must
+   resolve, or the open is refused — while ``keys=`` passes already-resolved
+   keys, and without either a ledger opens keyless (readable, but a dirty close
+   cannot sign). Keys resolved from ``signers=`` are checked again, by
+   ``httk.core.project.sealing.check_signing_keys``, immediately before each new
+   segment is signed, so a project rekey or revocation since the open refuses
+   the close; keys passed with ``keys=`` are the caller's to check.
+   :attr:`IdLedger.signer_fingerprints` names the keys that will sign. The choice affects new segments only: each existing segment keeps the
+   signers it was written with, so after an identity is rekeyed the log still
+   names the old key for the old segments, and the fresh key signs from the next
+   append on.
+
+   No record is ever edited or removed. An entry for a source that later disappears
+   simply persists and keeps its number. A key is re-bound only by *supersession*:
+   appending a fresh record that carries ``supersedes=<the id the key resolved to>``.
+   Supersession exists to track source-data **regrouping** — when the store's
+   content deduplication splits one shared-content group into several, or merges
+   several into one — and is driven deliberately by build scripts. It is never a
+   recovery path for a lost or corrupted ledger; that is restore-from-git. The
+   newest record for a key wins; a superseded id stays reserved (counters only
+   grow) and stays resolvable through whatever key still points at it, becoming a
+   harmless orphan when none does.
+
+
+
+Exceptions
+----------
+
+.. autoapisummary::
+
+   httk.store.id_ledger.IdLedgerError
+   httk.store.id_ledger.IdLedgerSignerError
+
+
+Classes
+-------
+
+.. autoapisummary::
+
+   httk.store.id_ledger.LedgerBinding
+   httk.store.id_ledger.IdLedger
+
+
+Functions
+---------
+
+.. autoapisummary::
+
+   httk.store.id_ledger.check_ledger_key
+
+
+Module Contents
+---------------
+
+.. py:exception:: IdLedgerError
+
+   Bases: :py:obj:`RuntimeError`
+
+
+   An id ledger cannot be opened, verified, locked, or extended.
+
+   This covers both the *cannot proceed* cases — a held lock, a signature or
+   invariant that does not verify — and the API-misuse cases — assigning an
+   aliased key without superseding, or aliasing a key to an id absent from the
+   ledger.
+
+
+.. py:exception:: IdLedgerSignerError
+
+   Bases: :py:obj:`IdLedgerError`
+
+
+   A signer named by ``signers=`` does not resolve to a key that can sign here.
+
+   Raised before any lock is taken or file written, so a caller can add its own
+   remedy (such as configuring an operator identity) without parsing the message.
+
+
+.. py:class:: LedgerBinding
+
+   Bases: :py:obj:`NamedTuple`
+
+
+   One key's current live binding, as returned by :meth:`IdLedger.bindings`.
+
+   A plain, immutable tuple: enough to group by family and to tell an intrinsic
+   assignment from a binding alias, without exposing the underlying record shape.
+
+   :param id: The id this key currently resolves to (an alias's target, exactly
+       as :meth:`IdLedger.lookup` would return).
+   :param family: The id family the resolved id belongs to.
+   :param is_alias: Whether this key is an alias of another key's id, as opposed
+       to the assignment that established the id.
+
+
+   .. py:attribute:: id
+      :type:  str
+
+
+   .. py:attribute:: family
+      :type:  str
+
+
+   .. py:attribute:: is_alias
+      :type:  bool
+
+
+.. py:function:: check_ledger_key(key)
+
+   Check a ledger source key, warning for deviations but never rejecting.
+
+   Ledger keys are opaque to the allocator: the standardized grammar is a
+   convention enforced only by the workflow helpers, so this mirrors
+   ``httk.core.entry_ids.check_entry_id`` in stance but, unlike it, never
+   raises — it only warns on leading/trailing whitespace or non-URL-safe
+   characters.
+
+   :param key: The source key to check.
+   :return: The unchanged key.
+
+
+.. py:class:: IdLedger(path, *, bases, series, ledger_uuid, keys, records, live, persisted, segments, read_only = False, container_version = LEDGER_FORMAT_VERSION, signer_root = None)
+
+   A signed, append-only allocator of stable entry ids for source keys.
+
+   Open one with :meth:`create` or :meth:`open` and use it as a context
+   manager; the enclosing ``with`` holds an exclusive lock and, on exit, appends
+   and signs one new segment only when something was assigned or aliased.
+   Callers use those constructors rather than the initializer, which binds an
+   already-validated state to its file and lock.
+
+   :param path: The ledger sqlite database path.
+   :param bases: The per-family id bases, keyed by family name.
+   :param series: The id series every minted id carries.
+   :param ledger_uuid: This ledger's identity, stamped into every segment subject.
+   :param keys: The signing keys used to sign the next segment on close, each a
+       ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or a
+       ``httk.core.crypto.PrivateKey`` of any supported algorithm.
+   :param records: The ordered ledger records, each a ``{key, ...}`` mapping.
+   :param live: The newest record per key, the key's live binding.
+   :param persisted: How many records are already stored on disk.
+   :param segments: How many segments are already stored on disk.
+   :param read_only: Whether this ledger was opened read-only: mutators raise
+       and :meth:`close` is a no-op that never writes and takes no lock.
+   :param container_version: The container meta's ``ledger_format_version``;
+       the next segment written raises it to ``LEDGER_FORMAT_VERSION``.
+   :param signer_root: The tree *keys* were resolved in from ``signers=``
+       refs: they are checked there again immediately before each new segment
+       is signed. ``None`` for keys passed already resolved (``keys=``), whose
+       checking is the caller's responsibility.
+
+
+   .. py:method:: create(path, *, bases, series, signers = None, keys = None, project_root = None)
+      :classmethod:
+
+
+      Create and sign a fresh, empty ledger, then hold it open and locked.
+
+      The fresh database carries segment 1: an empty segment (no records) whose
+      signed subject stamps the initial bases, so the ledger is signed from
+      birth; creating one therefore needs exactly one of *signers* and *keys*.
+      *signers* are resolved before the lock is taken, so a refused ref leaves
+      neither a lock nor a ledger behind.
+
+      :param path: Where to write the ledger database; it must not exist.
+      :param bases: The explicit per-family id bases, e.g.
+          ``{"structures": "anyt.am.structure"}``.
+      :param series: The id series token every minted id carries.
+      :param signers: Key refs naming who signs: ``identity`` (the default
+          identity's default key), ``identity:SELECTOR`` (``SHORT``,
+          ``SHORT#ALGORITHM`` or ``SHORT#sha256:HEX``), ``project`` (the signing
+          key of the project discovered from *project_root*), or the path of a
+          seed file. Every ref must resolve to a key that can sign here.
+      :param keys: Already-resolved signing keys instead of *signers*, each a
+          ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or a
+          ``httk.core.crypto.PrivateKey``.
+      :param project_root: Where the ``project`` ref discovers its project;
+          defaults to the directory holding the ledger. Only with *signers*.
+      :return: The open, locked ledger.
+      :raises IdLedgerError: If the ledger already exists, the lock is held, a
+          signer ref does not resolve, or the installed httk-core is too old to
+          resolve *signers* or sign a version 2 segment.
+      :raises TypeError: If neither or both of *signers* and *keys* are given,
+          *signers* is a single string, or *project_root* is given without
+          *signers*.
+      :raises ValueError: If a base or the series is malformed.
+
+
+
+   .. py:method:: open(path, *, signers = None, keys = None, project_root = None, trusted_keys = (), verify = True, bases = None, series = None, read_only = False)
+      :classmethod:
+
+
+      Open an existing ledger, verifying its signatures and invariants.
+
+      With *verify*, every segment's signature is checked by that segment's own
+      format version: an INVALID signature (content that no longer matches its
+      own segment) always raises, while a valid one is treated as an audit
+      record — *trusted_keys* demand a trusted signer on every segment, and
+      without them the valid signers are logged. A version 2 signature this
+      installation cannot check (unknown algorithm, missing backend) is logged
+      as a WARNING naming its recorded signers, and raises only with
+      *trusted_keys*.
+      The structure and every entry invariant are validated regardless (segment
+      ranges must partition the records exactly, bases must grow monotonically,
+      ids must conform, supersession must be sound), because a signature
+      attests only to the bytes, not to their meaning. None of this is weakened
+      by *read_only*.
+
+      When *series* is given it must equal the stored series. When *bases* is
+      given it is reconciled as a SUPERSET of the stored map: every stored
+      family must appear in it with the same base (removing, renaming, or
+      re-basing a stored family is an error), while families present only in the
+      expectation are ADDED and stamped into the next segment's subject at close
+      (so a build that assigns nothing but grows the scheme still writes on
+      close). The merged map is revalidated for id shape and base uniqueness.
+      With *read_only*, stamping that growth is impossible (there is no write),
+      so an expectation that would add a family is refused outright rather than
+      silently appearing to have taken effect; a stored map that is a subset of
+      the expectation with no addition needed (i.e. an exact match) still opens.
+
+      With *read_only*, no lock is taken or required — this succeeds even while
+      another process holds the write lock, so the caller may observe a snapshot
+      that a concurrent writer is about to extend — and the returned ledger
+      permits no mutation: :meth:`assign`, :meth:`alias`, and any other mutator
+      raise, and :meth:`close` is a no-op that neither writes nor requires a
+      signing key.
+
+      Who signs the next segment is explicit: *signers* are key refs resolved
+      once, before the lock is taken, and every one must resolve; *keys* are
+      already-resolved keys; with neither the ledger is keyless, which reads
+      and verifies as before but cannot sign a dirty close. Existing segments
+      keep the signers they were written with.
+
+      :param path: The ledger database to open.
+      :param signers: Key refs naming who signs the next segment on close:
+          ``identity`` (the default identity's default key),
+          ``identity:SELECTOR`` (``SHORT``, ``SHORT#ALGORITHM`` or
+          ``SHORT#sha256:HEX``), ``project`` (the signing key of the project
+          discovered from *project_root*), or the path of a seed file.
+      :param keys: Already-resolved signing keys instead of *signers*, each a
+          ``(role, key)`` pair whose key is a raw 32-byte Ed25519 seed or a
+          ``httk.core.crypto.PrivateKey``.
+      :param project_root: Where the ``project`` ref discovers its project;
+          defaults to the directory holding the ledger. Only with *signers*.
+      :param trusted_keys: Trust anchors as ``<algorithm>:`` keys or ``sha256:``
+          fingerprints; when given, every segment's signer must be one of them.
+      :param verify: Whether to verify the segment signatures.
+      :param bases: The per-family bases the caller expects, asserted when given.
+      :param series: The id series the caller expects, asserted when given.
+      :param read_only: Whether to open without a lock and without permitting
+          mutation, for a concurrent-safe read path.
+      :return: The open ledger, locked unless *read_only*.
+      :raises IdLedgerError: If the ledger is missing, the lock is held (and
+          *read_only* is false), its container or a segment has a format version
+          this httk does not read, verification fails (or a signature cannot be
+          checked here while *trusted_keys* are given), an invariant is violated,
+          the expected bases/series disagree, *read_only* is true and the
+          expected bases would require growing the stored map, a signer ref
+          does not resolve, or the installed httk-core is too old to resolve
+          *signers* or verify a version 2 segment.
+      :raises TypeError: If both *signers* and *keys* are given, *signers* is
+          a single string, or *project_root* is given without *signers*.
+
+
+
+   .. py:method:: assign(key, family, *, supersede = False)
+
+      Return the id for a source key, minting one on first sight.
+
+      The call is idempotent: a key already assigned in this family returns
+      its existing id. A key assigned in another family is an error, and an
+      aliased key is an error unless *supersede* re-binds it.
+
+      With ``supersede=True`` on a currently-**aliased** key, a fresh
+      assignment is appended carrying ``supersedes=<the alias target>`` and a
+      newly minted id — the split half of source regrouping. ``supersede=True``
+      on an already-assigned key is an error: an assignment is never re-bound
+      to another assignment.
+
+      :param key: The stable source key.
+      :param family: The id family the key belongs to.
+      :param supersede: Whether to re-bind an aliased key to a fresh assignment.
+      :return: The assigned entry id.
+      :raises IdLedgerError: If the ledger is read-only, the key is aliased and
+          *supersede* is false, its family disagrees, the family has no base, or
+          *supersede* is passed outside its one transition (a new key, or an
+          already-assigned key).
+
+
+
+   .. py:method:: alias(key, existing_id, *, supersede = False)
+
+      Record a source key pointing at an id already in the ledger.
+
+      Aliases exist because the store deduplicates content-identical rows
+      family-wide: several keys can reach one row, which must keep one id. The
+      call is idempotent for an identical ``(key, existing_id)`` pair; a
+      conflicting re-alias, or targeting an id absent from the ledger, is an
+      error, and so is aliasing an already-assigned key unless *supersede*
+      re-binds it.
+
+      With ``supersede=True`` on a currently-**assigned** key, an alias record
+      is appended carrying ``supersedes=<its old id>`` — the merge half of
+      source regrouping. The old id stays reserved and stays resolvable while
+      any other key points at it, otherwise becoming a harmless orphan.
+
+      :param key: The stable source key to record.
+      :param existing_id: An id already assigned in the ledger.
+      :param supersede: Whether to re-bind an assigned key to an alias.
+      :raises IdLedgerError: If the ledger is read-only, on a conflict, an
+          unknown target, an assigned key when *supersede* is false, or
+          *supersede* passed for a new key.
+
+
+
+   .. py:method:: lookup(key)
+
+      Return the id a source key resolves to, following an alias.
+
+      Resolution is to the key's newest record, so a superseded binding is
+      never returned for the key that moved on from it.
+
+      :param key: The source key to resolve.
+      :return: The assigned id, or ``None`` when the key is unknown.
+
+
+
+   .. py:method:: bindings()
+
+      Return every key's current live binding, aliases resolved to their target id.
+
+      Only live bindings appear here: a superseded record is as invisible to
+      this as it is to :meth:`lookup` for the key that moved on from it. Each
+      binding names the family its id belongs to (an alias's family is that of
+      the id it resolves to, since a bare alias record carries no family of its
+      own) and whether the key is an alias or the assignment that established
+      the id — enough for a caller to group by family and separate intrinsic
+      identity from binding, without exposing the record shape itself.
+
+      The result is a snapshot, independent of the ledger's internals: it is a
+      fresh mapping of immutable values, so neither mutating it nor a later
+      :meth:`assign`/:meth:`alias` on this ledger can affect it, in either
+      direction. Works the same whether the ledger was opened for write or
+      *read_only*.
+
+      :return: The live bindings, keyed by source key, in ascending key order
+          (a fixed, deterministic order independent of append order).
+
+
+
+   .. py:property:: signer_fingerprints
+      :type: tuple[str, ...]
+
+
+      The ``sha256:`` fingerprints of the keys that sign new segments, in signing order.
+
+      Empty for a keyless ledger. These name who signs the *next* append, not
+      who signed the existing segments, which keep their original signers.
+      Naming keys needs an httk-core with the algorithm-agile key-ref resolver,
+      and :class:`IdLedgerError` is raised otherwise.
+
+
+   .. py:method:: close()
+
+      Append and sign a new segment when the ledger changed, then unlock.
+
+      A ledger untouched since it was opened is left byte-identical: no
+      connection is opened and nothing is written, so an idempotent rebuild
+      produces no git churn. A dirty close with no signing key available raises
+      from the sealing layer, one whose httk-core is too old to sign a
+      version 2 segment raises :class:`IdLedgerError`, and one whose
+      ``signers=`` keys may no longer sign here (a project rekey or revocation
+      since the open) raises :class:`IdLedgerSignerError`, all before anything
+      is written; a failed close leaves
+      the ledger unclosed and its lock held, so a retried close reattempts the
+      write instead of silently skipping it (the manual remedy for an abandoned
+      session is to delete the lock).
+
+      A read-only ledger never took the lock, so this is purely a no-op: it
+      neither writes nor touches any lock file (removing one here could delete
+      a concurrent writer's *own* lock, since a read-only open may coexist with
+      one).
+
+
+
